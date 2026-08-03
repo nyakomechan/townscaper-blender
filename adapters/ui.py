@@ -34,6 +34,7 @@ class TWFC_PT_grid(_Base, Panel):
         column.prop(cfg, "density_shape")
         column.prop(cfg, "irregularity", slider=True)
         column.prop(cfg, "uniformity", slider=True)
+        column.prop(cfg, "plot_variety", slider=True)
 
         layout.operator("twfc.generate_grid", icon="MESH_GRID")
 

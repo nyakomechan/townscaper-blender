@@ -12,7 +12,15 @@ from ..core import builtin_tiles
 from ..core.frontgrow import generate, weights_for_irregularity
 from ..core.halfedge import HalfEdgeMesh
 from ..core.lattice import CellLattice
-from ..core.relax import area_stats, relax, squareness
+from ..core.refine import refine
+from ..core.relax import (
+    area_stats,
+    normalize,
+    pulls_for_uniformity,
+    relax,
+    square_relax,
+    squareness,
+)
 from ..core.tileset import Tileset
 
 MATERIAL_COLORS = (
@@ -39,6 +47,25 @@ def build_grid(settings) -> Tuple[HalfEdgeMesh, dict]:
         uniformity=settings.uniformity,
         edge=settings.edge,
     )
+
+    variety = getattr(settings, "plot_variety", 0.0)
+    plain_faces = mesh.num_faces
+    if variety > 0.0:
+        mesh = refine(mesh, amount=variety, seed=settings.seed, mode="widest")
+        # Only the square pass here: re-running Tutte would throw away the
+        # layout just relaxed and start over from a circle.  The new vertices
+        # sit on existing edges and at face centroids, so nothing is folded to
+        # begin with and the flip guard covers the rest.
+        size_pull, area_pull = pulls_for_uniformity(settings.uniformity)
+        square_relax(
+            mesh,
+            iters=settings.relax_square,
+            size_pull=size_pull,
+            area_pull=area_pull,
+            target_edge=settings.edge,
+        )
+        normalize(mesh, edge=settings.edge)
+
     mean, worst = squareness(mesh)
     _, area_cv, area_ratio = area_stats(mesh)
     histogram = mesh.valence_histogram()
@@ -46,6 +73,7 @@ def build_grid(settings) -> Tuple[HalfEdgeMesh, dict]:
     return mesh, {
         "faces": mesh.num_faces,
         "vertices": mesh.num_vertices,
+        "split_faces": mesh.num_faces - plain_faces,
         "squareness": mean,
         "worst_squareness": worst,
         "area_cv": area_cv,
@@ -91,9 +119,10 @@ def initial_domains(
 
 def describe_grid(stats: dict) -> str:
     return (
-        "%d cells, %.0f%% regular, squareness %.2f, area spread %.1fx"
+        "%d cells%s, %.0f%% regular, squareness %.2f, area spread %.1fx"
         % (
             stats["faces"],
+            " (+%d split)" % stats["split_faces"] if stats.get("split_faces") else "",
             stats["regular_share"] * 100.0,
             stats["squareness"],
             stats["area_ratio"],

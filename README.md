@@ -35,8 +35,9 @@ Then open the 3D view sidebar (<kbd>N</kbd>) and pick the **Townscaper WFC** tab
 ## Using it
 
 **Grid** grows the base grid. `Rings` is the town's radius, `Irregularity`
-trades regularity against organic shape, and `Even Cells` trades square cells
-against equal-sized ones — see the note below.
+trades regularity against organic shape, `Even Cells` trades square cells
+against equal-sized ones, and `Plot Variety` subdivides the roomier cells to
+mix in smaller plots — see the notes below.
 
 **Tileset** switches between the built-in procedural tiles and your own
 collection.
@@ -83,6 +84,9 @@ python -m pytest tests/ -q
 
 # base grid, with the valence histogram and cell area spread printed
 python -m core.svg --seed 3 --rings 10 --uniformity 0.5 -o grid.svg
+
+# mix in smaller plots by subdividing along grid chords
+python -m core.svg --seed 3 --rings 10 --plot-variety 0.3 -o varied.svg
 
 # solve a town and render it isometrically
 python -m core.svg --town --seed 3 --rings 9 --levels 8 -o town.svg
@@ -149,6 +153,37 @@ So the area term is a separate force rather than another averaged target, and
 that distinction is what makes it work. Averaged targets dilute: a vertex takes
 the *mean* of what its incident faces ask for, so a long-wavelength error where
 every face pulls the same way largely cancels itself out. Forces add.
+
+### Plot variety: why refinement has to be a chord
+
+`Plot Variety` subdivides cells, and it is a *different* control from `Even
+Cells`: it costs no squareness at all (measured 0.89 → 0.91 → 0.92 as it goes
+up) but it does not level out cell areas either. The two are separate dials for
+separate jobs.
+
+The obvious implementation — pick the big faces and split each into four —
+turns out to be impossible, not merely awkward. A quad face whose edges carry
+an odd number of hanging nodes cannot be filled with quads at all, since the
+boundary of any quad mesh is even (`B = 4F − 2·E_interior`). Requiring every
+face to have an *even* number of subdivided edges is exactly the cycle-space
+condition on the dual graph, so the conforming refinements of a quad mesh are
+precisely its dual cycles: **chords**.
+
+Restricting further to chords that run straight through each face (in by edge
+`i`, out by `i+2`) buys the property everything downstream depends on:
+
+- every new vertex has valence 4, and
+- **no existing vertex changes valence at all.**
+
+So the 3–5 bound survives by construction, with nothing to repair afterwards. A
+chord that turned a corner would add 1 to an original corner and could push a
+valence-5 vertex to 6, which is why turning is not allowed.
+
+Chords may cross each other; a face two of them pass through is quartered
+rather than halved, and that mix of untouched, halved and quartered cells is
+what gives plots their variety. At `1.0` every edge is subdivided, which is
+exactly Conway ortho subdivision — every cell quartered, so uniformly smaller
+rather than varied.
 
 ### Relaxation
 
@@ -222,6 +257,7 @@ core/                  pure stdlib, no bpy — the whole algorithm, unit tested
   halfedge.py            planar map; rejects inconsistent winding on add_face
   frontgrow.py           ring-formulation advancing front
   relax.py               Tutte + best-fit-square + area force + flip guard
+  refine.py              chord insertion, for mixed plot sizes
   lattice.py             quad prisms and their neighbour graph
   sockets.py             the s/f and rotation-index conventions
   tileset.py             rotation expansion, adjacency compilation

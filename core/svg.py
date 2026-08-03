@@ -193,6 +193,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--square-iters", type=int, default=200)
     ap.add_argument("--uniformity", type=float, default=0.5,
                     help="0 favours square cells, 1 favours equal areas")
+    ap.add_argument("--plot-variety", type=float, default=0.0,
+                    help="fraction of grid chords to subdivide along, for mixed plot sizes")
     ap.add_argument("--size", type=int, default=900)
     ap.add_argument("--town", action="store_true", help="solve a town and render it isometrically")
     ap.add_argument("--levels", type=int, default=8)
@@ -210,6 +212,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             square_iters=args.square_iters,
             uniformity=args.uniformity,
         )
+    if args.plot_variety > 0.0:
+        from .refine import refine
+        from .relax import normalize, pulls_for_uniformity, square_relax
+
+        plain = mesh.num_faces
+        mesh = refine(mesh, amount=args.plot_variety, seed=args.seed, mode="widest")
+        size_pull, area_pull = pulls_for_uniformity(args.uniformity)
+        square_relax(
+            mesh,
+            iters=args.square_iters,
+            size_pull=size_pull,
+            area_pull=area_pull,
+            target_edge=1.0,
+        )
+        normalize(mesh, 1.0)
+        print("plot variety: %d cells split into %d" % (plain, mesh.num_faces))
 
     print(describe(mesh))
     print("inverted faces: %d" % len(mesh.check_geometry()))

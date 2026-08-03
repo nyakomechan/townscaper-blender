@@ -124,6 +124,20 @@ class TWFC_Settings(PropertyGroup):
         min=0.0,
         max=1.0,
     )
+    plot_variety: FloatProperty(
+        name="Plot Variety",
+        description=(
+            "Subdivide cells to mix in smaller plots. Refinement runs along "
+            "whole chords of the grid, which is the only shape a conforming "
+            "quad refinement can take -- a lone face split into four is "
+            "impossible, since a quad mesh boundary is always even. Unlike "
+            "Even Cells this costs no squareness, but it does not level out "
+            "cell areas either"
+        ),
+        default=0.0,
+        min=0.0,
+        max=1.0,
+    )
     relax_tutte: IntProperty(
         name="Tutte Steps",
         description="Barycentric relaxation steps; this is what guarantees no folded cells",
