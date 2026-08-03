@@ -214,14 +214,18 @@ class TWFC_Settings(PropertyGroup):
     )
     build_density: FloatProperty(
         name="Density",
-        description="Share of ground plots that carry a building",
-        default=0.55,
+        description=(
+            "Share of grid vertices that are inside a building. A filled "
+            "vertex claims the quarter of each cell around it, so this touches "
+            "rather more cells than its own number suggests"
+        ),
+        default=0.35,
         min=0.0,
         max=1.0,
     )
     mean_height: FloatProperty(
         name="Mean Height",
-        description="Average building height, in storeys",
+        description="Average height of a filled vertex column, in storeys",
         default=3.0,
         min=1.0,
         soft_max=16.0,
@@ -234,31 +238,25 @@ class TWFC_Settings(PropertyGroup):
     )
     height_smoothing: IntProperty(
         name="District Size",
-        description="How far the height field is smoothed; larger makes broader districts",
+        description=(
+            "How far the occupancy field is smoothed before vertices are "
+            "chosen; larger makes broader districts rather than scattered "
+            "single buildings"
+        ),
         default=4,
         min=0,
         max=20,
     )
-    cohesion: FloatProperty(
-        name="Cohesion",
-        description="How strongly building footprints clump into blocks",
-        default=0.45,
-        min=0.05,
-        max=0.95,
-    )
     window_share: FloatProperty(
         name="Windows",
-        description="Share of walls that get a window",
-        default=0.55,
+        description=(
+            "Share of wall panels that get a window. This is the one thing "
+            "the solver still chooses freely, since the occupancy field "
+            "decides everything structural"
+        ),
+        default=0.45,
         min=0.0,
         max=1.0,
-    )
-    roof_eagerness: FloatProperty(
-        name="Roof Eagerness",
-        description="How readily a building reaches its height cap instead of stopping short",
-        default=0.8,
-        min=0.05,
-        max=0.99,
     )
     attempts: IntProperty(
         name="Attempts",

@@ -49,8 +49,14 @@ def _prepare(context, cfg):
     lattice = pipeline.build_lattice(mesh, cfg)
     tileset, materials = _resolve_tileset(context, cfg)
 
-    caps = pipeline.height_caps(lattice, cfg) if cfg.tileset_source == "BUILTIN" else None
-    domains = pipeline.initial_domains(lattice, tileset, cfg, caps)
+    # The occupancy field is the town's design: which vertex columns are inside
+    # a building.  It only means anything to the built-in tileset, whose tiles
+    # are keyed off corner states; a scanned collection speaks its own socket
+    # vocabulary and is left to the solver alone.
+    field = pipeline.build_occupancy(lattice, cfg) if cfg.tileset_source == "BUILTIN" else None
+    domains = pipeline.initial_domains(lattice, tileset, cfg, field)
+    if field is not None:
+        stats = dict(stats, **field.stats())
     solver = Solver(
         lattice,
         tileset,

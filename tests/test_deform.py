@@ -1,6 +1,8 @@
 import pytest
 
-from core.builtin_tiles import CUBE_CORNERS, build_tileset, height_field, initial_domains
+from core import occupancy
+from core.builtin_tiles import CORNERS as CUBE_CORNERS
+from core.builtin_tiles import build_tileset, initial_domains
 from core.deform import (
     MeshArrays,
     assemble,
@@ -31,8 +33,8 @@ def solved(seed=1, rings=6, levels=6):
     relax(mesh)
     lat = CellLattice(mesh, levels=levels)
     ts = build_tileset()
-    caps = height_field(lat, seed=seed)
-    result = Solver(lat, ts, seed=seed, initial=initial_domains(lat, ts, max_level=caps)).solve()
+    field = occupancy.generate(lat, seed=seed)
+    result = Solver(lat, ts, seed=seed, initial=initial_domains(lat, ts, field)).solve()
     return lat, ts, result
 
 
@@ -217,14 +219,39 @@ def test_result_of_the_wrong_length_is_rejected():
         assemble(lat, ts, [0, 1, 2])
 
 
-def test_an_all_air_town_assembles_to_nothing():
+def _air_module(tileset, ground):
+    want = "ground" if ground else "body"
+    for m in tileset.modules:
+        tags = tileset.tiles[m.tile].tags
+        if "air" in tags and want in tags:
+            return m.index
+    raise AssertionError("no %s air module" % want)
+
+
+def test_an_all_air_town_assembles_to_nothing_above_the_ground():
     mesh = generate(rings=3, seed=1)
     relax(mesh)
     lat = CellLattice(mesh, levels=2)
     ts = build_tileset()
-    air = ts.air_mask.bit_length() - 1
-    arrays = assemble(lat, ts, [air] * lat.num_cells)
+    arrays = assemble(lat, ts, [_air_module(ts, ground=False)] * lat.num_cells)
     assert arrays.is_empty
+    assert arrays.check() == []
+
+
+def test_an_empty_island_still_has_terrain():
+    """Ground is not a building tile: an unbuilt island is still an island."""
+    from core.builtin_tiles import MAT_GROUND
+
+    mesh = generate(rings=3, seed=1)
+    relax(mesh)
+    lat = CellLattice(mesh, levels=2)
+    ts = build_tileset()
+    result = [_air_module(ts, ground=False)] * lat.num_cells
+    for face in range(lat.num_faces):
+        result[lat.cell(face, 0)] = _air_module(ts, ground=True)
+    arrays = assemble(lat, ts, result)
+    assert not arrays.is_empty
+    assert set(arrays.materials) == {MAT_GROUND}
     assert arrays.check() == []
 
 

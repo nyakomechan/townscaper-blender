@@ -6,12 +6,13 @@ translation is in one readable place.
 
 from __future__ import annotations
 
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Tuple
 
-from ..core import builtin_tiles, tripair
+from ..core import builtin_tiles, occupancy, tripair
 from ..core.frontgrow import generate, weights_for_irregularity
 from ..core.halfedge import HalfEdgeMesh
 from ..core.lattice import CellLattice
+from ..core.occupancy import Occupancy
 from ..core.refine import refine
 from ..core.relax import (
     area_stats,
@@ -109,15 +110,12 @@ def build_lattice(mesh: HalfEdgeMesh, settings) -> CellLattice:
 
 
 def builtin_tileset(settings) -> Tileset:
-    return builtin_tiles.build_tileset(
-        roof_eagerness=settings.roof_eagerness,
-        window_share=settings.window_share,
-        cohesion=settings.cohesion,
-    )
+    return builtin_tiles.build_tileset(window_share=settings.window_share)
 
 
-def height_caps(lattice: CellLattice, settings) -> List[int]:
-    return builtin_tiles.height_field(
+def build_occupancy(lattice: CellLattice, settings) -> Occupancy:
+    """Which vertex columns are inside a building -- the town's actual design."""
+    return occupancy.generate(
         lattice,
         seed=settings.town_seed,
         density=settings.build_density,
@@ -131,11 +129,9 @@ def initial_domains(
     lattice: CellLattice,
     tileset: Tileset,
     settings,
-    caps: Optional[Sequence[int]] = None,
+    field: Optional[Occupancy] = None,
 ) -> List[int]:
-    from ..core.wfc import build_initial_domains
-
-    return build_initial_domains(lattice, tileset, max_level=caps)
+    return builtin_tiles.initial_domains(lattice, tileset, occupancy=field)
 
 
 def describe_grid(stats: dict) -> str:

@@ -1,27 +1,39 @@
-"""A procedural tileset, so the add-on produces a town with nothing authored.
+"""A procedural tileset keyed off vertex occupancy, the way Townscaper is.
 
-The scheme is deliberately small but the constraints are real rather than
-decorative:
+A cell's structure is decided entirely by the states of its four corners, which
+:mod:`core.occupancy` derives from the vertex columns.  Each corner is one of
+three things -- empty, solid with air above (so it carries roof), or solid with
+solid above (so the building continues) -- which makes ``3^4 = 81`` structural
+classes, all of them reachable because the four corners are four independent
+columns.
 
-* ``plot`` is the only thing that may meet the ground, and it opens to air
-  above, so empty ground is legitimate.
-* ``body`` presents a floor socket both up and down, so a building column
-  cannot simply stop -- something has to continue it.
-* ``roof`` presents air upward, so it is the only way to terminate a column,
-  and the sky boundary forces every column to reach one.
+Geometry follows the quarter-cell decomposition.  Split the unit square into
+four quarters, one per corner, and a quarter is inside the building exactly when
+its corner is.  Then:
 
-Together those make "every building is capped, nothing floats" a consequence
-of the socket rules instead of a post-process.
+* **Wall** runs along the boundary between a solid quarter and an empty one,
+  which is always the segment from an edge midpoint to the cell centre.  So
+  walls live *inside* cells and cross a cell edge only at its midpoint, where
+  both cells agree -- they weld with no socket negotiation at all.
+* **Roof** covers a quarter whose corner has air above.  The corner is the
+  ridge, and the edge midpoints and cell centre sit at eave height.  Those are
+  precisely the points shared with neighbours, and they are fixed, so the roof
+  surface is continuous across the whole town by construction.
+* **A step** stands where a roofed quarter meets one that continues upward,
+  between eave height and the top of the level.
 
-Geometry lives in the unit cube ``[0,1]^3``.  Local side ``d`` is the cube face
-spanned by cube corners ``d`` and ``d+1`` of ``(0,0), (1,0), (1,1), (0,1)`` --
-the same order the lattice uses for a quad's edges, so a wall lands exactly on
-the cell boundary and welds to its neighbour.
+The consequence the whole design is for: one solid vertex with empty neighbours
+gets exactly one solid quarter in each cell around it, and those quarters' walls
+join into a closed loop enclosing the vertex.  One click, one small room.
 
-Roof surfaces stay continuous across cells because their shared edge profile is
-fixed: corners always sit at eave height and only the edge midpoint rises.  A
-height that depended on the corner's *other* neighbours could not agree, since
-each cell around a grid vertex sees a different pair of edges.
+What this leaves the solver is variant choice rather than structure -- which is
+also how the game works.  The block field says what the buildings *are*; WFC
+picks which of the matching tiles to place.  Windows are deliberately set in the
+middle of a wall panel, away from both ends, so a variant never has to agree
+with its neighbour and the choice stays free.
+
+Geometry lives in the unit cube ``[0,1]^3`` and is mapped onto each irregular
+quad prism by :mod:`core.deform`.
 """
 
 from __future__ import annotations
@@ -29,30 +41,50 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .lattice import CellLattice
-from .sockets import HSocket, VSocket
-from .tileset import Tile, TileMesh, Tileset, air_tile
+from .occupancy import (
+    CORNER_AIR,
+    CORNER_BODY,
+    CORNER_ROOF,
+    Occupancy,
+    all_keys,
+    unpack_key,
+)
+from .sockets import FLIPPED, NORMAL, SYMMETRIC, HSocket, VSocket
+from .tileset import Tile, TileMesh, Tileset
 
 # -- sockets ------------------------------------------------------------------
 
-H_AIR = HSocket(0)
-H_WALL = HSocket(1)
-H_ROOF = HSocket(2)
+#: A side socket is the ordered pair of corner states it shows, so the tile
+#: across the edge -- which sees the same two grid vertices in the opposite
+#: order -- presents the mirror.  That is exactly what the ``s``/``f`` flip
+#: classes encode, so no extra machinery is needed.  ``_pair(AIR, AIR)`` comes
+#: out as base 0 symmetric, which is the reserved air socket.
+def side_socket(a: int, b: int) -> HSocket:
+    if a == b:
+        return HSocket(a * 3 + b, SYMMETRIC)
+    lo, hi = (a, b) if a < b else (b, a)
+    return HSocket(lo * 3 + hi, NORMAL if a < b else FLIPPED)
 
-V_AIR = VSocket(0)
-V_FLOOR = VSocket(1)
-#: Distinct from ``V_FLOOR`` on purpose.  When the ground and a building's
-#: floor shared a socket, ``plot`` could serve as a roof terrace -- and since
-#: the top level is the most constrained one it gets collapsed first, so a plot
-#: chosen up there forced a solid tower all the way down to level 0.  Buildings
-#: filled every column no matter what the weights said.
-V_GROUND = VSocket(2)
 
-#: What sits below level 0.  Only ground-level tiles match it.
-GROUND = V_GROUND
-#: What sits above the top level.
-SKY = V_AIR
-#: What lies beyond an edge of the base grid.
-RIM = H_AIR
+def mask_socket(mask: int) -> VSocket:
+    """Vertical socket carrying the exact set of solid corners.
+
+    Making it the *mask* rather than a plain solid/empty flag is what keeps the
+    tileset correct on its own: a tower can only be stacked where the solid
+    regions actually line up, so WFC would build valid buildings even with no
+    occupancy field driving it.
+    """
+    return VSocket(mask)
+
+
+#: What sits below level 0.  Distinct from every mask socket, so a ground tile
+#: can only ever be at level 0 and a body tile can never be.
+GROUND = VSocket(100)
+#: What sits above the top level: nothing solid.
+SKY = mask_socket(0)
+#: Beyond an edge of the base grid.  Shoreline vertices never fill (see
+#: :class:`core.occupancy.Occupancy`), so a rim side always shows air/air.
+RIM = side_socket(CORNER_AIR, CORNER_AIR)
 
 # -- materials ----------------------------------------------------------------
 
@@ -64,40 +96,24 @@ MATERIAL_NAMES = ("TWFC Wall", "TWFC Roof", "TWFC Ground", "TWFC Window")
 
 # -- proportions --------------------------------------------------------------
 
-PLOT_THICKNESS = 0.10
-PLOT_INSET = 0.06
-EAVE = 0.25
-RIDGE_RISE = 0.50
-WINDOW_INSET = 0.06
+GROUND_THICKNESS = 0.08
+EAVE = 0.62
+RIDGE = 1.0
+WINDOW_INSET = 0.05
 
-CUBE_CORNERS = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+CORNERS = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+CENTRE = (0.5, 0.5)
 
-
-def _canonical_masks() -> List[int]:
-    """One representative per rotation class of the 4-bit side mask.
-
-    Enumerating all 16 would be wrong, not merely wasteful: mask ``1000`` at
-    rotation 1 is the same module as mask ``0100`` at rotation 0, so both tiles
-    existing would double that shape's weight.
-    """
-    seen = set()
-    out: List[int] = []
-    for mask in range(16):
-        if mask in seen:
-            continue
-        out.append(mask)
-        for r in range(4):
-            seen.add(_rotate_mask(mask, r))
-    return out
+Point = Tuple[float, float]
 
 
-def _rotate_mask(mask: int, steps: int) -> int:
-    return ((mask << steps) | (mask >> (4 - steps))) & 0b1111
+def midpoint(d: int) -> Point:
+    ax, ay = CORNERS[d]
+    bx, by = CORNERS[(d + 1) % 4]
+    return ((ax + bx) * 0.5, (ay + by) * 0.5)
 
 
-def _sides(mask: int, present: HSocket) -> Tuple[HSocket, HSocket, HSocket, HSocket]:
-    """``present`` on the sides the mask sets, air elsewhere."""
-    return tuple(present if mask >> d & 1 else H_AIR for d in range(4))  # type: ignore[return-value]
+MIDPOINTS = tuple(midpoint(d) for d in range(4))
 
 
 class _MeshBuilder:
@@ -135,280 +151,294 @@ class _MeshBuilder:
         )
 
 
-def _wall(mb: _MeshBuilder, side: int, z0: float, z1: float, window: bool) -> None:
-    """An outward-facing wall on cube face ``side`` between two heights."""
-    ax, ay = CUBE_CORNERS[side]
-    bx, by = CUBE_CORNERS[(side + 1) % 4]
+def _panel(
+    mb: _MeshBuilder,
+    p0: Point,
+    p1: Point,
+    z0: float,
+    z1: float,
+    window: bool = False,
+) -> None:
+    """A vertical wall from ``p0`` to ``p1``, facing right of ``p0 -> p1``.
+
+    Which way round the two points go is the whole of the normal convention:
+    the outward face is on the right of the travel direction, matching how the
+    lattice winds a quad's edges.  Callers pass them so that outward means away
+    from the solid side.
+    """
+    if z1 - z0 < 1e-9:
+        return
+    ax, ay = p0
+    bx, by = p1
     if not window:
         mb.face(((ax, ay, z0), (bx, by, z0), (bx, by, z1), (ax, ay, z1)), MAT_WALL)
         return
 
-    # Frame of four quads around a recessed pane.  Winding follows the wall's,
-    # so normals keep pointing out of the cell.
-    u0, u1 = 0.28, 0.72
-    v0 = z0 + (z1 - z0) * 0.28
+    # A recessed pane framed by an inset ring: four quads joining the panel's
+    # own corners to the opening's.  The obvious alternatives both break the
+    # mesh.  Four quads that each span the panel's full width leave the
+    # opening's rim only half covered, and a 3x3 grid fixes that but splits the
+    # panel's *outer* edges at the column breaks -- so a windowed panel would no
+    # longer meet the plain one stacked above it, or the plain one a neighbour
+    # chose instead.  A ring keeps the outer boundary whole, which is what lets
+    # the variant stay a free choice.
+    #
+    # The opening also stops well short of both ends -- one is a cell edge
+    # midpoint, the other the cell centre -- so a neighbour picking differently
+    # never leaves half a window behind.
+    u0, u1 = 0.32, 0.68
+    v0 = z0 + (z1 - z0) * 0.30
     v1 = z0 + (z1 - z0) * 0.72
+    inset = WINDOW_INSET
+    nx, ny = -(by - ay), (bx - ax)
 
-    def at(u: float, z: float, inset: float = 0.0) -> Tuple[float, float, float]:
-        x = ax + (bx - ax) * u
-        y = ay + (by - ay) * u
-        # Inset runs along the wall's inward normal, which is the left of a->b.
-        nx, ny = -(by - ay), (bx - ax)
-        return (x + nx * inset, y + ny * inset, z)
+    def at(u: float, z: float, depth: float = 0.0) -> Tuple[float, float, float]:
+        return (
+            ax + (bx - ax) * u + nx * depth,
+            ay + (by - ay) * u + ny * depth,
+            z,
+        )
 
-    mb.face((at(0.0, z0), at(1.0, z0), at(1.0, v0), at(0.0, v0)), MAT_WALL)
-    mb.face((at(0.0, v1), at(1.0, v1), at(1.0, z1), at(0.0, z1)), MAT_WALL)
-    mb.face((at(0.0, v0), at(u0, v0), at(u0, v1), at(0.0, v1)), MAT_WALL)
-    mb.face((at(u1, v0), at(1.0, v0), at(1.0, v1), at(u1, v1)), MAT_WALL)
-    # Reveal, then the pane itself, pushed back into the cell.
-    mb.face((at(u0, v0), at(u1, v0), at(u1, v0, WINDOW_INSET), at(u0, v0, WINDOW_INSET)), MAT_WALL)
-    mb.face((at(u0, v1, WINDOW_INSET), at(u1, v1, WINDOW_INSET), at(u1, v1), at(u0, v1)), MAT_WALL)
-    mb.face((at(u0, v0, WINDOW_INSET), at(u0, v1, WINDOW_INSET), at(u0, v1), at(u0, v0)), MAT_WALL)
-    mb.face((at(u1, v0), at(u1, v1), at(u1, v1, WINDOW_INSET), at(u1, v0, WINDOW_INSET)), MAT_WALL)
+    outer = ((0.0, z0), (1.0, z0), (1.0, z1), (0.0, z1))
+    inner = ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
+    for i in range(4):
+        j = (i + 1) % 4
+        mb.face((at(*outer[i]), at(*outer[j]), at(*inner[j]), at(*inner[i])), MAT_WALL)
+    # Reveal all the way round, then the pane pushed back into the cell.
+    mb.face((at(u0, v0), at(u1, v0), at(u1, v0, inset), at(u0, v0, inset)), MAT_WALL)
+    mb.face((at(u0, v1, inset), at(u1, v1, inset), at(u1, v1), at(u0, v1)), MAT_WALL)
+    mb.face((at(u0, v0, inset), at(u0, v1, inset), at(u0, v1), at(u0, v0)), MAT_WALL)
+    mb.face((at(u1, v0), at(u1, v1), at(u1, v1, inset), at(u1, v0, inset)), MAT_WALL)
     mb.face(
         (
-            at(u0, v0, WINDOW_INSET),
-            at(u1, v0, WINDOW_INSET),
-            at(u1, v1, WINDOW_INSET),
-            at(u0, v1, WINDOW_INSET),
+            at(u0, v0, inset),
+            at(u1, v0, inset),
+            at(u1, v1, inset),
+            at(u0, v1, inset),
         ),
         MAT_WINDOW,
     )
 
 
-def _body_mesh(mask: int, window: bool) -> TileMesh:
-    mb = _MeshBuilder()
-    for d in range(4):
-        if mask >> d & 1:
-            continue  # the building continues this way; nothing to see
-        _wall(mb, d, 0.0, 1.0, window)
-    return mb.build()
+def _top_of(state: int) -> float:
+    """How high a quarter's wall reaches: full storey, or eave under a roof."""
+    return RIDGE if state == CORNER_BODY else EAVE
 
 
-def _base_mesh(mask: int, window: bool) -> TileMesh:
-    """A building's ground floor: the same walls, on a plinth skirt."""
+def _wall_run(
+    mb: _MeshBuilder,
+    p0: Point,
+    p1: Point,
+    z0: float,
+    z1: float,
+    window: bool = False,
+) -> None:
+    """A wall, split at eave height so it meets everything else edge to edge.
+
+    Three panels can meet along the vertical line at a cell centre -- two walls
+    and a step, say -- and they need not be the same height, which leaves the
+    tallest one carrying an edge the others only half cover.  That is a
+    T-junction rather than a hole, but it is still a non-manifold edge a Blender
+    user would find.
+
+    Splitting every wall at eave fixes it outright, because the panels meeting
+    at a centre are even in number *within each band*: below eave they are the
+    solid/empty boundary of the quarters, above it the body/non-body one, and
+    going once round a cycle crosses any boundary an even number of times.
+
+    The window goes in the lower band, which is the one that always exists.
+    """
+    if z1 - z0 < 1e-9:
+        return
+    if z0 < EAVE < z1:
+        _panel(mb, p0, p1, z0, EAVE, window)
+        _panel(mb, p0, p1, EAVE, z1)
+        return
+    _panel(mb, p0, p1, z0, z1, window)
+
+
+def cell_mesh(states: Sequence[int], ground: bool = False, window: bool = False) -> TileMesh:
+    """The geometry for one set of corner states.
+
+    Everything here is local to the cell, and every point it shares with a
+    neighbour -- edge midpoints and grid corners -- sits at a height fixed by
+    the corner states alone.  That is what makes the surfaces continuous
+    without any agreement between cells.
+    """
     mb = _MeshBuilder()
-    t = PLOT_THICKNESS * 0.6
+    floor = GROUND_THICKNESS if ground else 0.0
+
+    if ground:
+        # Terrain covers the whole cell, built or not, so the island reads as
+        # one surface.  Skirts on all four sides mean the rim looks solid; the
+        # interior ones are back to back with a neighbour's and never seen.
+        mb.face([(x, y, floor) for x, y in CORNERS], MAT_GROUND)
+        for d in range(4):
+            ax, ay = CORNERS[d]
+            bx, by = CORNERS[(d + 1) % 4]
+            mb.face(((ax, ay, 0.0), (bx, by, 0.0), (bx, by, floor), (ax, ay, floor)), MAT_GROUND)
+
     for d in range(4):
-        ax, ay = CUBE_CORNERS[d]
-        bx, by = CUBE_CORNERS[(d + 1) % 4]
-        mb.face(((ax, ay, 0.0), (bx, by, 0.0), (bx, by, t), (ax, ay, t)), MAT_GROUND)
-        if mask >> d & 1:
+        here = states[d]
+        nxt = states[(d + 1) % 4]
+        mid = MIDPOINTS[d]
+
+        solid_here = here != CORNER_AIR
+        solid_next = nxt != CORNER_AIR
+
+        if solid_here != solid_next:
+            # Wall: outward points away from whichever side is solid.
+            if solid_here:
+                _wall_run(mb, mid, CENTRE, floor, _top_of(here), window)
+            else:
+                _wall_run(mb, CENTRE, mid, floor, _top_of(nxt), window)
+        elif solid_here and here != nxt:
+            # Both solid but at different heights: a step from eave to the top
+            # of the storey, facing the roofed side.
+            if here == CORNER_BODY:
+                _wall_run(mb, mid, CENTRE, EAVE, RIDGE)
+            else:
+                _wall_run(mb, CENTRE, mid, EAVE, RIDGE)
+
+    for d in range(4):
+        if states[d] != CORNER_ROOF:
             continue
-        _wall(mb, d, t, 1.0, window)
+        cx, cy = CORNERS[d]
+        mx, my = MIDPOINTS[d]
+        px, py = MIDPOINTS[(d - 1) % 4]
+        apex = (cx, cy, RIDGE)
+        mb.face((apex, (mx, my, EAVE), (CENTRE[0], CENTRE[1], EAVE)), MAT_ROOF)
+        mb.face((apex, (CENTRE[0], CENTRE[1], EAVE), (px, py, EAVE)), MAT_ROOF)
+
     return mb.build()
 
 
-def _roof_mesh(mask: int) -> TileMesh:
-    mb = _MeshBuilder()
-    for d in range(4):
-        if not (mask >> d & 1):
-            _wall(mb, d, 0.0, EAVE, window=False)
-
-    ridge = EAVE + RIDGE_RISE
-    center = (0.5, 0.5, ridge)
-    for d in range(4):
-        ax, ay = CUBE_CORNERS[d]
-        bx, by = CUBE_CORNERS[(d + 1) % 4]
-        mid_z = ridge if mask >> d & 1 else EAVE
-        mid = ((ax + bx) * 0.5, (ay + by) * 0.5, mid_z)
-        mb.face(((ax, ay, EAVE), mid, center), MAT_ROOF)
-        mb.face((mid, (bx, by, EAVE), center), MAT_ROOF)
-
-    # No gable infill is needed: on an exposed side the midpoint stays at eave
-    # height, so the roof edge meets the wall top exactly, and on a continuing
-    # side the raised midpoint is matched by the neighbouring roof cell.
-    return mb.build()
-
-
-def _plot_mesh() -> TileMesh:
-    mb = _MeshBuilder()
-    i = PLOT_INSET
-    t = PLOT_THICKNESS
-    corners = [
-        (i, i),
-        (1.0 - i, i),
-        (1.0 - i, 1.0 - i),
-        (i, 1.0 - i),
-    ]
-    mb.face([(x, y, t) for x, y in corners], MAT_GROUND)
-    for d in range(4):
-        ax, ay = corners[d]
-        bx, by = corners[(d + 1) % 4]
-        mb.face(((ax, ay, 0.0), (bx, by, 0.0), (bx, by, t), (ax, ay, t)), MAT_GROUND)
-    return mb.build()
-
-
-def _spread_weight(mask: int, cohesion: float) -> float:
-    """Weight for a side mask, falling off with how many sides continue.
-
-    Without this the town fuses into one slab.  A wall socket on side ``d``
-    *forces* the neighbour to be a building too, so a mask with four walls
-    conscripts four cells, each of which is then likely to conscript more.
-    Making wide masks exponentially rarer keeps buildings as distinct
-    footprints; ``cohesion`` is how strongly they still want to clump.
-    """
-    return cohesion ** bin(mask).count("1")
-
-
-def build_tileset(
-    roof_eagerness: float = 0.8,
-    window_share: float = 0.55,
-    cohesion: float = 0.45,
-) -> Tileset:
-    """The default tileset.
-
-    Note what the weights here do *not* control: how tall buildings are, or how
-    many plots are built on.  A column is settled from the top down, because
-    the sky boundary makes the top level the most constrained cell and the
-    solver takes the most-constrained cell first.  So the only free choice in a
-    column is "air or roof?", repeated downward until a roof lands; everything
-    below a roof is then forced to be building.  A body-versus-roof weight
-    never gets consulted, which is why an earlier ``mean_height`` parameter
-    here did precisely nothing.
-
-    Height and density come from the per-face caps in :func:`height_field`
-    instead, which also gives them spatial coherence -- towns have tall
-    districts, not independently random towers.
-
-    ``roof_eagerness`` is how readily a building reaches its cap rather than
-    stopping a level or two short; ``cohesion`` is how much building footprints
-    want to clump into blocks.
-    """
-    eager = min(0.99, max(0.01, roof_eagerness))
-
-    body_total = 1.0
-    roof_total = 1.0
-    air_weight = roof_total * (1.0 - eager) / eager
-
-    masks = _canonical_masks()
-    spread = {mask: _spread_weight(mask, cohesion) for mask in masks}
-    spread_sum = sum(spread.values())
-
-    tiles: List[Tile] = [air_tile(weight=air_weight)]
-
-    tiles.append(
-        Tile(
-            name="plot",
-            sides=(H_AIR, H_AIR, H_AIR, H_AIR),
-            up=V_AIR,
-            down=V_GROUND,
-            weight=1.0,
-            mesh=_plot_mesh(),
-            rotations=(0,),
-            tags=frozenset({"plot", "ground"}),
-        )
+def has_wall(states: Sequence[int]) -> bool:
+    """Does solid meet empty anywhere inside this cell?  Windows go on these."""
+    return any(
+        (states[d] != CORNER_AIR) != (states[(d + 1) % 4] != CORNER_AIR)
+        for d in range(4)
     )
 
-    for mask in masks:
-        share = spread[mask] / spread_sum
-        for window in (False, True):
-            variant = window_share if window else (1.0 - window_share)
-            if variant <= 0.0:
-                continue
-            # base: a building's ground floor.  Separate from body only in its
-            # down socket, which is what keeps buildings anchored to the ground
-            # instead of floating.
-            tiles.append(
-                Tile(
-                    name="base%d%s" % (mask, "w" if window else ""),
-                    sides=_sides(mask, H_WALL),
-                    up=V_FLOOR,
-                    down=V_GROUND,
-                    weight=body_total * share * variant,
-                    mesh=_base_mesh(mask, window),
-                    tags=frozenset({"body", "ground"}),
-                )
-            )
-            tiles.append(
-                Tile(
-                    name="body%d%s" % (mask, "w" if window else ""),
-                    sides=_sides(mask, H_WALL),
-                    up=V_FLOOR,
-                    down=V_FLOOR,
-                    weight=body_total * share * variant,
-                    mesh=_body_mesh(mask, window),
-                    tags=frozenset({"body"}),
-                )
-            )
-        tiles.append(
-            Tile(
-                name="roof%d" % mask,
-                sides=_sides(mask, H_ROOF),
-                up=V_AIR,
-                down=V_FLOOR,
-                weight=roof_total * share,
-                mesh=_roof_mesh(mask),
-                tags=frozenset({"roof"}),
-            )
+
+def has_step(states: Sequence[int]) -> bool:
+    """Does a roofed quarter meet one that carries on upward?
+
+    Steps are wall too, but only the strip between eave and the top of the
+    storey, so they never take a window.
+    """
+    return any(
+        states[d] != CORNER_AIR
+        and states[(d + 1) % 4] != CORNER_AIR
+        and states[d] != states[(d + 1) % 4]
+        for d in range(4)
+    )
+
+
+def solid_mask(states: Sequence[int]) -> int:
+    return sum(1 << d for d in range(4) if states[d] != CORNER_AIR)
+
+
+def body_mask(states: Sequence[int]) -> int:
+    return sum(1 << d for d in range(4) if states[d] == CORNER_BODY)
+
+
+def key_tag(key: int) -> str:
+    return "key%d" % key
+
+
+def build_tileset(window_share: float = 0.45) -> Tileset:
+    """Every structural class, at ground level and above, with window variants.
+
+    Tiles are enumerated at concrete orientations with ``rotations=(0,)`` rather
+    than as rotation classes.  The alternative would be to carry the corner
+    states in a rotatable vertical socket, and that is quietly broken for the
+    states with two-fold symmetry: rotating such a tile by two gives the same
+    physical mask but a different rotation index, so the socket would refuse a
+    join that is geometrically fine.  Enumerating is a few more modules and no
+    special cases.
+    """
+    share = min(1.0, max(0.0, window_share))
+    tiles: List[Tile] = []
+
+    for key in all_keys():
+        states = unpack_key(key)
+        mask = solid_mask(states)
+        sides = tuple(
+            side_socket(states[d], states[(d + 1) % 4]) for d in range(4)
         )
+        up = mask_socket(body_mask(states))
+
+        variants: List[Tuple[bool, float]] = [(False, 1.0)]
+        if has_wall(states):
+            variants = [(False, 1.0 - share), (True, share)]
+        variants = [(window, weight) for window, weight in variants if weight > 0.0]
+        if not variants:
+            variants = [(False, 1.0)]
+
+        for ground in (False, True):
+            for window, weight in variants:
+                tags = {key_tag(key), "ground" if ground else "body"}
+                if mask == 0:
+                    # An empty cell is what lets a column stop, and the solver
+                    # needs it tagged so inactive faces can be forced to it.
+                    tags.add("air")
+                tiles.append(
+                    Tile(
+                        name="k%d%s%s" % (key, "g" if ground else "", "w" if window else ""),
+                        sides=sides,  # type: ignore[arg-type]
+                        up=up,
+                        down=GROUND if ground else mask_socket(mask),
+                        weight=weight,
+                        mesh=cell_mesh(states, ground=ground, window=window),
+                        rotations=(0,),
+                        tags=frozenset(tags),
+                    )
+                )
 
     return Tileset(tiles, ground=GROUND, sky=SKY, rim=RIM)
 
 
-def height_field(
-    lattice: CellLattice,
-    seed: int = 0,
-    density: float = 0.55,
-    mean_height: float = 3.0,
-    variation: float = 1.0,
-    smoothing: int = 4,
-) -> List[int]:
-    """A per-face cap on how high the town may build.  ``0`` means an empty plot.
-
-    This is where density and height actually live, since the socket weights
-    cannot express either (see :func:`build_tileset`).  The field is smoothed
-    across the grid rather than drawn per face independently, so the town gets
-    tall districts and open squares instead of salt-and-pepper towers.
-
-    Faces are assigned by *rank*, so ``density`` is the exact share of built
-    plots whatever shape the underlying noise happens to take.
-    """
-    from .rng import as_rng
-
-    rng = as_rng(seed).sub("heightfield")
-    faces = lattice.num_faces
-    values = [rng.random() for _ in range(faces)]
-
-    for _ in range(max(0, smoothing)):
-        nxt = []
-        for f in range(faces):
-            total = values[f]
-            count = 1
-            for link in lattice.lateral[f]:
-                if link is not None:
-                    total += values[link[0]]
-                    count += 1
-            nxt.append(total / count)
-        values = nxt
-
-    order = sorted(range(faces), key=lambda f: values[f])
-    empty_count = int(round(faces * (1.0 - min(1.0, max(0.0, density)))))
-    top = lattice.levels - 1
-
-    caps = [0] * faces
-    built = order[empty_count:]
-    span = max(1, len(built) - 1)
-    for rank, f in enumerate(built):
-        # Rank maps onto a height band centred on mean_height.
-        t = (rank / span) - 0.5
-        height = mean_height + t * variation * mean_height * 2.0
-        caps[f] = min(top, max(1, int(round(height))))
-    return caps
+def key_module_masks(tileset: Tileset) -> Dict[Tuple[int, bool], int]:
+    """``(key, is_ground) -> bitmask of the modules that realise it``."""
+    lookup: Dict[Tuple[int, bool], int] = {}
+    for module in tileset.modules:
+        tags = tileset.tiles[module.tile].tags
+        key = next((int(t[3:]) for t in tags if t.startswith("key")), None)
+        if key is None:
+            continue
+        entry = (key, "ground" in tags)
+        lookup[entry] = lookup.get(entry, 0) | (1 << module.index)
+    return lookup
 
 
 def initial_domains(
     lattice: CellLattice,
     tileset: Tileset,
+    occupancy: Optional[Occupancy] = None,
     active_faces: Optional[Sequence[bool]] = None,
-    max_level: Optional[Sequence[int]] = None,
 ) -> List[int]:
-    """Boundary conditions for the built-in tileset."""
+    """Boundary conditions, with each cell pinned to what the field says it is.
+
+    With an occupancy field the structure is already decided, so this narrows
+    every cell to the modules matching its corner states and leaves the solver
+    to choose among variants.  Without one the domains stay open and the socket
+    rules alone decide, which still produces valid buildings -- just arbitrary
+    ones.
+    """
     from .wfc import build_initial_domains
 
-    return build_initial_domains(
+    domains = build_initial_domains(
         lattice,
         tileset,
         active_faces=active_faces,
-        max_level=max_level,
     )
+    if occupancy is None:
+        return domains
+
+    lookup = key_module_masks(tileset)
+    for cell in range(lattice.num_cells):
+        face, level = lattice.unpack(cell)
+        allowed = lookup.get((occupancy.cell_key(face, level), level == 0), 0)
+        domains[cell] &= allowed
+    return domains

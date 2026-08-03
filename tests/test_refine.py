@@ -288,7 +288,8 @@ def test_the_lattice_accepts_a_refined_grid():
 
 
 def test_a_town_still_solves_on_a_refined_grid():
-    from core.builtin_tiles import build_tileset, height_field, initial_domains
+    from core import occupancy
+    from core.builtin_tiles import build_tileset, initial_domains
     from core.lattice import CellLattice
     from core.wfc import Solver
 
@@ -297,8 +298,8 @@ def test_a_town_still_solves_on_a_refined_grid():
     normalize(refined, 1.0)
     lattice = CellLattice(refined, levels=6)
     tileset = build_tileset()
-    caps = height_field(lattice, seed=2)
-    solver = Solver(lattice, tileset, seed=2, initial=initial_domains(lattice, tileset, max_level=caps))
+    field = occupancy.generate(lattice, seed=2)
+    solver = Solver(lattice, tileset, seed=2, initial=initial_domains(lattice, tileset, field))
     assert len(solver.solve()) == lattice.num_cells
     assert solver.attempt_used == 0
 

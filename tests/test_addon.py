@@ -461,8 +461,8 @@ def test_a_town_solves_on_a_triangle_paired_grid(pipeline, defaults):
     mesh, _ = pipeline.build_grid(cfg)
     lattice = pipeline.build_lattice(mesh, cfg)
     tileset = pipeline.builtin_tileset(cfg)
-    caps = pipeline.height_caps(lattice, cfg)
-    domains = pipeline.initial_domains(lattice, tileset, cfg, caps)
+    field = pipeline.build_occupancy(lattice, cfg)
+    domains = pipeline.initial_domains(lattice, tileset, cfg, field)
 
     solver_module = importlib.import_module("%s.core.wfc" % PACKAGE)
     solver = solver_module.Solver(

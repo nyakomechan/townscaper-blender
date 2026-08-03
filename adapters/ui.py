@@ -72,8 +72,7 @@ class TWFC_PT_tileset(_Base, Panel):
         if cfg.tileset_source == "BUILTIN":
             column = layout.column(align=True)
             column.prop(cfg, "window_share", slider=True)
-            column.prop(cfg, "cohesion", slider=True)
-            column.prop(cfg, "roof_eagerness", slider=True)
+            column.label(text="Shape comes from the occupancy field", icon="INFO")
         else:
             layout.prop(cfg, "tile_collection")
             row = layout.row(align=True)
@@ -136,7 +135,9 @@ class TWFC_PT_town(_Base, Panel):
         column.prop(cfg, "level_height")
 
         if cfg.tileset_source == "BUILTIN":
-            column = layout.column(align=True)
+            box = layout.box()
+            box.label(text="Occupancy", icon="VERTEXSEL")
+            column = box.column(align=True)
             column.prop(cfg, "build_density", slider=True)
             column.prop(cfg, "mean_height")
             column.prop(cfg, "height_variation", slider=True)

@@ -18,8 +18,11 @@ Both rendered by `core` alone, with no Blender involved.
 2. **Relaxes it** with a closed-form best-fit-square pass, for the Townscaper
    look.
 3. **Stacks it into a lattice** of quad prisms, `levels` storeys tall.
-4. **Solves the town** with WFC over `(tile, rotation)` modules.
-5. **Builds one mesh**, mapping unit-cube tile geometry onto each irregular
+4. **Fills vertex columns** — the occupancy field, which is what a building
+   actually *is*. A filled vertex is inside a building; walls close around it.
+5. **Solves the town** with WFC over `(tile, rotation)` modules, choosing
+   variants within the shape the field already fixed.
+6. **Builds one mesh**, mapping unit-cube tile geometry onto each irregular
    prism.
 
 ## Installing
@@ -46,10 +49,11 @@ mix in smaller plots. All of these are covered below.
 collection.
 
 **Town** solves and builds. `Town Seed` rerolls buildings without regrowing the
-grid. `Density` is the share of ground plots that get built on, `Mean Height`
-is roughly how tall those buildings get, and `District Size` controls how
-broadly the height field is smoothed — larger values give distinct tall and low
-districts rather than salt-and-pepper towers.
+grid. Under *Occupancy*, `Density` is the share of grid **vertices** that are
+inside a building — not the share of cells, since a filled vertex claims the
+quarter of each cell around it. `Mean Height` is how tall those columns get,
+and `District Size` controls how broadly the field is smoothed, so larger
+values give distinct tall and low quarters rather than salt-and-pepper towers.
 
 Generation runs in about a second at default settings, so it blocks with a
 progress cursor. Tick **Run in Background** under Output for a modal solve you
@@ -97,6 +101,9 @@ python -m core.svg --seed 3 --rings 10 --plot-variety 0.3 -o varied.svg
 
 # solve a town and render it isometrically
 python -m core.svg --town --seed 3 --rings 9 --levels 8 -o town.svg
+
+# a denser town, with more windows
+python -m core.svg --town --seed 5 --rings 9 --build-density 0.6 --windows 0.7 -o dense.svg
 ```
 
 ## How it works
@@ -195,6 +202,74 @@ scattered valence-3/5 vertices**. Their share is also the hard ceiling on how
 square the relaxed cells can get — five quads meeting at a valence-5 vertex
 have to split 360° five ways. Around 10% irregular measures at ~0.89 mean
 squareness; 2.6% reaches ~0.94 but reads as visibly gridded.
+
+### Buildings live on vertices, not cells
+
+This is the thing that makes it look like Townscaper rather than like a voxel
+town, and it is worth being precise about. **Occupancy is a property of the base
+grid's vertices**, not of its faces: a vertex column is filled to some height,
+and a cell's geometry follows from the states of its four corners.
+
+Split each cell into four quarters, one per corner, and call a quarter solid
+when its corner is. Then take a single filled vertex with every neighbour
+empty. In every cell touching it exactly one quarter is solid, and the boundary
+of that quarter inside the cell is an L running from one edge midpoint, through
+the cell centre, to the next. Glue those L's across the cells around the vertex
+and they close into a **loop of wall enclosing it** — a small room, from one
+click.
+
+Face-based occupancy cannot do that. It puts walls on cell edges, so the
+smallest building is a whole cell and the walls land on the grid instead of
+inside it. Two more properties fall out of the same argument, and the tileset
+leans on both:
+
+- **Walls cross a cell edge only at its midpoint.** Inside a cell a wall runs
+  from an edge midpoint to the centre; both cells sharing an edge agree on the
+  midpoint, so walls weld with no socket negotiation at all.
+- **Two cells sharing an edge never disagree.** The edge's two grid vertices
+  are the same two vertices for both. Consistency is a property of the field,
+  not something the solver has to enforce.
+
+Columns fill from the ground up — no floating blocks, which is what the game
+does — and that collapses the geometry enormously. The set of solid corners can
+only shrink going up, so a floor is never needed above level 0 and every place
+the set shrinks is exactly a roof. A corner is therefore one of three things:
+
+| corner state | meaning | geometry |
+|---|---|---|
+| air | not inside a building | nothing |
+| roof | solid, air above | pitched roof, ridge on the grid vertex |
+| body | solid, solid above | interior, carries on upward |
+
+Three states on four corners is `3⁴ = 81` structural classes, and every one is
+reachable because the four corners are four independent columns. The tileset
+enumerates all of them at both ground and upper level, plus window variants,
+which is 290 modules — small enough that a 6800-cell town solves in about
+0.2 seconds.
+
+The roof surface is continuous across the whole town by construction rather
+than by agreement: the ridge sits on the grid vertex and the eave height at the
+edge midpoints and cell centre is fixed, and those are precisely the points
+shared with neighbours.
+
+**One vertex on the grid boundary can never fill.** A solid shoreline vertex
+would need wall along a cell's *outer* edge, where there is no neighbouring cell
+to weld to and no side socket that could describe it. `Occupancy` enforces that
+as an invariant of the type, so the solver can never be handed a field with no
+solution.
+
+### What this leaves WFC to do
+
+Structure, in this model, is decided by the field — so the solver picks
+*variants*, which is also how the game works. The block field says what the
+buildings are; WFC chooses among the tiles that realise it. Right now that is
+the window on each wall panel; the sockets and the tileset are general enough
+for roof styles, materials or trim to join it.
+
+The tileset is still self-consistent without a field. Vertical sockets carry
+the exact set of solid corners rather than a plain solid/empty flag, so a tower
+can only stack where the solid regions actually line up, and running the solver
+with open domains still produces valid buildings — just arbitrary ones.
 
 ### Which method to use
 
@@ -319,9 +394,9 @@ Contradictions back off one decision and then restart with a new seed. An
 unsatisfiable tileset is an *authoring* bug, so it is reported with the
 offending cell rather than retried forever.
 
-### Two things that had to be learned by running it
+### Three things that had to be learned by running it
 
-Both are worth knowing if you extend the tileset.
+All worth knowing if you extend the tileset.
 
 **Boundary sockets belong to the tileset, not the solver.** What lies below
 level 0, above the top level, and beyond the grid's rim are part of a tileset's
@@ -333,8 +408,20 @@ settled top-down, because the sky boundary makes the top level the most
 constrained cell and the solver takes the most-constrained cell first. The only
 free choice is "air or roof?", repeated downward until a roof lands; everything
 below is then forced to be building. A body-versus-roof weight never gets
-consulted. Height and density therefore come from a per-face height field,
-which also makes them spatially coherent.
+consulted. That is a large part of why shape belongs in the occupancy field
+rather than in the tileset's weights — and having it there makes it spatially
+coherent and, in principle, paintable.
+
+**A variant is only free if it does not change the tile's outline.** The window
+is the one thing the solver still chooses, and it stays a free choice only
+because the opening stops short of both ends of its wall panel *and* because
+the frame is built as an inset ring. Framing it with four full-width quads
+leaves the opening's rim half-covered; a 3×3 grid fixes that but splits the
+panel's outer edges at the column breaks, so a windowed panel stops meeting the
+plain one stacked above it or the one a neighbour picked. A ring keeps the
+outline identical to a plain panel's, and the mesh welds shut whatever the
+solver chooses. The tests assert exactly that, on the assembled town: the only
+edges used once are where a wall meets the terrain it stands on.
 
 ## Layout
 
@@ -343,6 +430,7 @@ __init__.py            bl_info + register; the only file that must see bpy
 blender_manifest.toml  Blender 4.2+ extension metadata
 core/                  pure stdlib, no bpy — the whole algorithm, unit tested
   halfedge.py            planar map; rejects inconsistent winding on add_face
+  occupancy.py           which vertex columns are inside a building
   tripair.py             triangle pairing + ortho subdivision (the default)
   frontgrow.py           ring-formulation advancing front
   relax.py               Tutte + best-fit-square + area force + flip guard
@@ -353,7 +441,7 @@ core/                  pure stdlib, no bpy — the whole algorithm, unit tested
   wfc.py                 the solver
   profile.py             sockets derived from tile cross-sections
   deform.py              unit cube → irregular prism, into flat arrays
-  builtin_tiles.py       the procedural tileset
+  builtin_tiles.py       the procedural tileset, keyed off corner states
   svg.py                 previews without Blender
 adapters/              everything that touches bpy
 tests/                 pytest; excluded from the shipped zip

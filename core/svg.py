@@ -214,7 +214,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--town", action="store_true", help="solve a town and render it isometrically")
     ap.add_argument("--levels", type=int, default=8)
     ap.add_argument("--town-seed", type=int, default=None)
-    ap.add_argument("--build-density", type=float, default=0.55)
+    ap.add_argument("--build-density", type=float, default=0.35,
+                    help="share of grid vertices that are inside a building")
+    ap.add_argument("--windows", type=float, default=0.45,
+                    help="share of wall panels that get a window")
     ap.add_argument("--mean-height", type=float, default=3.0)
     ap.add_argument("-o", "--out", default="grid.svg")
     args = ap.parse_args(argv)
@@ -288,35 +291,42 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 def _render_town(mesh: HalfEdgeMesh, args) -> str:
-    from .builtin_tiles import build_tileset, height_field, initial_domains
+    from . import occupancy
+    from .builtin_tiles import build_tileset, initial_domains
     from .deform import assemble
     from .lattice import CellLattice
     from .wfc import Solver
 
     town_seed = args.seed if args.town_seed is None else args.town_seed
     lattice = CellLattice(mesh, levels=args.levels)
-    tileset = build_tileset()
-    caps = height_field(
+    tileset = build_tileset(window_share=args.windows)
+    field = occupancy.generate(
         lattice,
         seed=town_seed,
         density=args.build_density,
         mean_height=args.mean_height,
     )
     solver = Solver(
-        lattice, tileset, seed=town_seed, initial=initial_domains(lattice, tileset, max_level=caps)
+        lattice,
+        tileset,
+        seed=town_seed,
+        initial=initial_domains(lattice, tileset, occupancy=field),
     )
     result = solver.solve()
     arrays = assemble(lattice, tileset, result)
-    built = sum(1 for cap in caps if cap > 0)
+    stats = field.stats()
     print(
-        "town: %d cells, %d modules, %d faces, %d/%d plots built, %d restarts"
+        "town: %d cells, %d modules, %d faces, %d restarts"
+        % (lattice.num_cells, tileset.num_modules, arrays.num_faces, solver.attempt_used)
+    )
+    print(
+        "occupancy: %d/%d vertices filled (%.0f%%), mean height %.1f, %d cells built on"
         % (
-            lattice.num_cells,
-            tileset.num_modules,
-            arrays.num_faces,
-            built,
-            lattice.num_faces,
-            solver.attempt_used,
+            stats["solid_vertices"],
+            mesh.num_vertices,
+            stats["vertex_share"] * 100.0,
+            stats["mean_height"],
+            stats["built_faces"],
         )
     )
     title = "seed=%d town=%d rings=%d levels=%d faces=%d" % (
