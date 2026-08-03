@@ -1,0 +1,94 @@
+"""Operator that grows and relaxes the base grid.
+
+Grid generation and relaxation together land well under a second at the sizes
+the UI allows, so this stays a plain blocking ``execute`` wrapped in the
+window manager's progress cursor.  The town solve is the one that gets a modal
+path, in :mod:`.ops_solve`.
+"""
+
+from __future__ import annotations
+
+import bpy
+from bpy.types import Operator
+
+from ..core.deform import grid_mesh_arrays
+from ..core.frontgrow import GrowthError
+from ..core.lattice import CellLattice
+from . import build, pipeline
+from .props import settings
+
+
+class TWFC_OT_generate_grid(Operator):
+    bl_idname = "twfc.generate_grid"
+    bl_label = "Generate Grid"
+    bl_description = "Grow an irregular quad grid by advancing front and relax it"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        cfg = settings(context)
+        wm = context.window_manager
+        wm.progress_begin(0, 2)
+        try:
+            mesh, stats = pipeline.build_grid(cfg)
+        except GrowthError as exc:
+            wm.progress_end()
+            self.report({"ERROR"}, "Grid generation failed: %s" % exc)
+            return {"CANCELLED"}
+        wm.progress_update(1)
+
+        lattice = CellLattice(mesh, levels=1, level_height=cfg.level_height)
+        arrays = grid_mesh_arrays(lattice)
+        datablock = build.build_mesh(cfg.grid_name, arrays)
+        obj = build.replace_object(context, cfg.grid_name, datablock)
+        build.select_only(context, obj)
+        wm.progress_end()
+
+        report = pipeline.describe_grid(stats)
+        cfg.last_report = report
+        if stats["inverted"]:
+            # Should be impossible: Tutte guarantees a fold-free embedding and
+            # the square pass has a flip guard.  Say so loudly if it happens.
+            self.report(
+                {"WARNING"},
+                "%s, but %d cells are inverted" % (report, stats["inverted"]),
+            )
+        else:
+            self.report({"INFO"}, report)
+        return {"FINISHED"}
+
+
+class TWFC_OT_randomize_seed(Operator):
+    bl_idname = "twfc.randomize_seed"
+    bl_label = "Randomize"
+    bl_description = "Pick a new seed"
+    bl_options = {"REGISTER", "UNDO"}
+
+    target: bpy.props.EnumProperty(
+        items=[("GRID", "Grid", ""), ("TOWN", "Town", "")],
+        default="GRID",
+        options={"HIDDEN"},
+    )
+
+    def execute(self, context):
+        import random
+
+        cfg = settings(context)
+        value = random.randint(0, 2**31 - 1)
+        if self.target == "GRID":
+            cfg.seed = value
+        else:
+            cfg.town_seed = value
+        return {"FINISHED"}
+
+
+CLASSES = (TWFC_OT_generate_grid, TWFC_OT_randomize_seed)
+
+
+def register() -> None:
+    for cls in CLASSES:
+        bpy.utils.register_class(cls)
+
+
+def unregister() -> None:
+    for cls in reversed(CLASSES):
+        bpy.utils.unregister_class(cls)

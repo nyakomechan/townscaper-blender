@@ -144,8 +144,7 @@ def tutte(
             vx[v] = cx
             vy[v] = cy
 
-    run = 0
-    for run in range(1, iters + 1):
+    for step in range(1, iters + 1):
         shift = 0.0
         for v in interior:
             neighbours = adj[v]
@@ -160,8 +159,8 @@ def tutte(
             vx[v] = nx
             vy[v] = ny
         if shift < tol:
-            break
-    return run
+            return step
+    return iters
 
 
 def square_relax(

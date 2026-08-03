@@ -31,9 +31,9 @@ import math
 from dataclasses import dataclass
 from typing import Iterator, List, Optional, Sequence, Tuple
 
-from .lattice import DIR_DOWN, DIR_UP, NUM_DIRS, CellLattice
-from .rng import Rng, as_rng
-from .sockets import AIR_H, AIR_V, HSocket, VSocket, h_compatible, v_compatible
+from .lattice import DIR_UP, NUM_DIRS, CellLattice
+from .rng import as_rng
+from .sockets import HSocket, VSocket, h_compatible, v_compatible
 from .tileset import Tileset
 
 

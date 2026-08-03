@@ -1,0 +1,238 @@
+# Townscaper WFC
+
+A Blender add-on that grows Townscaper-like towns: an irregular all-quad grid
+built by advancing-front growth, then buildings placed on it with wave function
+collapse.
+
+| base grid | solved town |
+|---|---|
+| ![grid](docs/grid.svg) | ![town](docs/town.svg) |
+
+Both rendered by `core` alone, with no Blender involved.
+
+## What it does
+
+1. **Grows a quad grid** by advancing front, closing one whole ring of the
+   front per pass. Interior vertices land strictly in valence 3–5.
+2. **Relaxes it** — Tutte first for a provably fold-free embedding, then a
+   closed-form best-fit-square pass for the Townscaper look.
+3. **Stacks it into a lattice** of quad prisms, `levels` storeys tall.
+4. **Solves the town** with WFC over `(tile, rotation)` modules.
+5. **Builds one mesh**, mapping unit-cube tile geometry onto each irregular
+   prism.
+
+## Installing
+
+The same folder installs both ways. Zip the repository, then:
+
+- **Blender 4.2 and later** — Edit ▸ Preferences ▸ Get Extensions ▸ ▾ ▸
+  *Install from Disk*. Blender reads `blender_manifest.toml`.
+- **Blender 4.1 and earlier** — Edit ▸ Preferences ▸ Add-ons ▸ *Install*.
+  Blender reads `bl_info` and ignores the manifest.
+
+Then open the 3D view sidebar (<kbd>N</kbd>) and pick the **Townscaper WFC** tab.
+
+## Using it
+
+**Grid** grows the base grid. `Rings` is the town's radius, `Irregularity`
+trades regularity against organic shape — see the note on squareness below.
+
+**Tileset** switches between the built-in procedural tiles and your own
+collection.
+
+**Town** solves and builds. `Town Seed` rerolls buildings without regrowing the
+grid. `Density` is the share of ground plots that get built on, `Mean Height`
+is roughly how tall those buildings get, and `District Size` controls how
+broadly the height field is smoothed — larger values give distinct tall and low
+districts rather than salt-and-pepper towers.
+
+Generation runs in about a second at default settings, so it blocks with a
+progress cursor. Tick **Run in Background** under Output for a modal solve you
+can cancel with <kbd>Esc</kbd>.
+
+### Authoring your own tiles
+
+Model each tile inside the unit cube from `(0,0,0)` to `(1,1,1)` — the **Add
+Tile Guide** button drops in a wireframe cube to work in. Put them in one
+collection, select it, and press **Scan Sockets**. The add-on reads the
+cross-section your tile presents on each cube face and derives sockets from it,
+so tiles that physically weld are the ones the solver will place next to each
+other.
+
+Per-tile settings live in the sidebar under *Active Tile*: weight, which
+rotations are allowed, tags, and manual socket overrides.
+
+Two things to know:
+
+- **Geometry cannot tell you what *should* meet.** Profile hashing proves two
+  tiles weld; "no roof directly under a wall" has no geometric signature.
+  That is what the override and tag fields are for, and it is where tileset
+  authoring time actually goes.
+- **Sockets are never cached.** They are rederived on every scan. A stale hash
+  left behind after you nudge a vertex would be a silent and miserable bug;
+  rescanning costs milliseconds.
+
+## Without Blender
+
+The `core` package imports no `bpy` at all, so the whole generator and solver
+run on a bare Python install:
+
+```bash
+python -m pytest tests/ -q
+
+# base grid, with the valence histogram printed
+python -m core.svg --seed 3 --rings 10 -o grid.svg
+
+# solve a town and render it isometrically
+python -m core.svg --town --seed 3 --rings 9 --levels 8 -o town.svg
+```
+
+## How it works
+
+### The grid: ring-formulation advancing front
+
+Classical paving (Blacker & Stephenson; White & Kinney) glues one element at a
+time onto the front, which is where its two well-known failure modes come from:
+the front reaches a state where every vertex sits at maximum valence and no
+legal move exists, and repeated growth in one region spirals into a "swiss
+roll" of near-zero-area elements.
+
+This implementation closes the **entire front in one pass** instead. Every
+front vertex is then a fresh vertex from the previous ring, so the front never
+accumulates near-saturated valences and there is no deadlock state to reach;
+and growth is concentric, so there is no spiral.
+
+The valence bound is structural, not a cleanup pass. A front vertex carries
+`p`, the faces already incident to it, and the ring adds `k` more, closing it
+at valence `p + k`. Legal ops are filtered so `p + k` lands in `[3, 5]`:
+
+| op | faces added | front Δn |
+|---|---|---|
+| close | 1 | −2 |
+| row | 2 | 0 |
+| fan | 3 | +2 |
+| dfan | 4 | +4 |
+
+`Δn` is always even, so boundary parity looks after itself — as it must, since
+`B = 4F − 2·E_interior` makes the boundary of any quad mesh even. The invariant
+worth watching instead is the discrete Gauss–Bonnet index,
+`Σ_interior(4 − val) + Σ_boundary(3 − val) = 4`, which holds for any
+quad-meshed disk and is asserted in the tests.
+
+A corollary of that identity constrains the design: an all-valence-4 interior
+forces a combinatorially rectangular patch, so **a round organic blob requires
+scattered valence-3/5 vertices**. Their share is also the hard ceiling on how
+square the relaxed cells can get — five quads meeting at a valence-5 vertex
+have to split 360° five ways. Around 10% irregular measures at ~0.89 mean
+squareness; 2.6% reaches ~0.94 but reads as visibly gridded.
+
+### Relaxation
+
+Tutte first: pin the boundary to a convex polygon and iterate every interior
+vertex to the mean of its neighbours. That fixed point *is* Tutte's barycentric
+embedding, so the result is guaranteed crossing-free. Then blend in the
+closed-form best-fit square — with corners as complex numbers in
+counter-clockwise order,
+
+```
+c = (z₀+z₁+z₂+z₃)/4
+w = Σₖ zₖ·(−i)ᵏ / 4
+targetₖ = c + w·iᵏ
+```
+
+which is the exact least-squares square over all translations, rotations and
+uniform scales. Winding is load-bearing: feed it a clockwise square and the fit
+collapses to a single point. Shape matching is not a convex combination, so it
+can fold what Tutte laid out cleanly — hence a signed-area flip guard that
+rejects and halves any step that inverts a face.
+
+### WFC on an irregular grid
+
+There is **no global compass**. Cell `c` reaches `c'` through its own local edge
+`d`, and `c'` reaches back through a `d'` that is a property of that particular
+adjacency, not `(d + 2) % 4`. Two consequences:
+
+- Rotation is part of a module's identity: the solver picks among
+  `(tile, rotation)` pairs, and a module's socket on local direction `d` is the
+  tile's socket on side `(d − r) % 4`.
+- The adjacency table is indexed by **both** directions, `allowed[m][d][d']`.
+  The obvious `allowed[m][d]` is silently wrong here.
+
+Local edge 0 of each face is pinned to the half-edge leaving the lowest vertex
+id. Without a deterministic choice, the rotation frame reshuffles whenever the
+grid is rebuilt and the same seed stops producing the same town.
+
+Domains are `int` bitmasks. Propagation is a plain OR over the domain with a
+memo — support counting (AC-4) would need millions of counter entries to speed
+up a step that measures under a second. The cheap win is elsewhere: a lazy
+minimum-entropy heap, which re-files stale entries rather than dropping them so
+every undecided cell stays reachable after a backtrack.
+
+Contradictions back off one decision and then restart with a new seed. An
+unsatisfiable tileset is an *authoring* bug, so it is reported with the
+offending cell rather than retried forever.
+
+### Two things that had to be learned by running it
+
+Both are worth knowing if you extend the tileset.
+
+**Boundary sockets belong to the tileset, not the solver.** What lies below
+level 0, above the top level, and beyond the grid's rim are part of a tileset's
+socket vocabulary. A solver that assumed "air" disagreed with any tileset
+expecting solid ground and silently collapsed every town to nothing.
+
+**Socket weights cannot control building height or density.** A column is
+settled top-down, because the sky boundary makes the top level the most
+constrained cell and the solver takes the most-constrained cell first. The only
+free choice is "air or roof?", repeated downward until a roof lands; everything
+below is then forced to be building. A body-versus-roof weight never gets
+consulted. Height and density therefore come from a per-face height field,
+which also makes them spatially coherent.
+
+## Layout
+
+```
+__init__.py            bl_info + register; the only file that must see bpy
+blender_manifest.toml  Blender 4.2+ extension metadata
+core/                  pure stdlib, no bpy — the whole algorithm, unit tested
+  halfedge.py            planar map; rejects inconsistent winding on add_face
+  frontgrow.py           ring-formulation advancing front
+  relax.py               Tutte + best-fit-square + flip guard
+  lattice.py             quad prisms and their neighbour graph
+  sockets.py             the s/f and rotation-index conventions
+  tileset.py             rotation expansion, adjacency compilation
+  wfc.py                 the solver
+  profile.py             sockets derived from tile cross-sections
+  deform.py              unit cube → irregular prism, into flat arrays
+  builtin_tiles.py       the procedural tileset
+  svg.py                 previews without Blender
+adapters/              everything that touches bpy
+tests/                 pytest; excluded from the shipped zip
+tilesets/default.json  the built-in tileset, exported
+```
+
+Every internal import is relative and preferences use `__package__`, because
+the package is named `bl_ext.<repo>.townscaper_wfc` as an extension and
+`<folder>` as a legacy add-on. An absolute `import core` would pass under
+pytest and break as an extension; a test asserts against it.
+
+## If the front growth ever misbehaves
+
+It has not in testing — 60 seeds × 10 rings with zero invariant violations —
+and `generate()` validates and reseeds on failure regardless. But the
+documented fallback, should the ring formulation prove unstable at some size,
+is Townscaper's own construction, as described by Oskar Stålberg and
+implemented in Boris the Brave's Sylves: take a triangle lattice, merge
+adjacent triangles into quads pairwise, then apply Conway *ortho* subdivision
+so everything becomes quads.
+
+That construction is unconditionally all-quad with no front, closure or
+deadlock to manage, and the subdivision hands you a valid planar embedding for
+free. The catch is valence: naive random pairing leaves valence-6 vertices
+behind, because a large planar triangulation cannot have max degree ≤ 5
+(`Σdeg = 6V − 2B − 6`). Degree-aware matching plus an augmenting-path repair
+pass is what brings it inside 3–5.
+
+## Licence
+
+GPL-3.0-or-later.

@@ -30,7 +30,6 @@ def mesh_to_svg(
     span = max(maxx - minx, maxy - miny) or 1.0
     scale = (size - 2 * margin) / span
     off_x = margin - minx * scale
-    off_y = margin - miny * scale
     height = maxy - miny
 
     def px(v: int) -> str:
@@ -72,6 +71,95 @@ def mesh_to_svg(
     return "\n".join(parts)
 
 
+#: Base colours per material slot, matching the add-on's defaults.
+MATERIAL_COLORS = (
+    (0.86, 0.82, 0.74),  # wall
+    (0.55, 0.24, 0.20),  # roof
+    (0.62, 0.66, 0.52),  # ground
+    (0.18, 0.28, 0.36),  # window
+)
+
+_ISO_COS = 0.8660254037844387  # cos(30 degrees)
+_ISO_SIN = 0.5
+
+
+def town_to_svg(
+    arrays,
+    size: int = 1000,
+    margin: int = 24,
+    title: Optional[str] = None,
+) -> str:
+    """Isometric painter's-algorithm render of an assembled town.
+
+    Enough to check the generator's output without opening Blender: whether
+    buildings sit on the ground, whether roofs cap them, whether walls line up.
+    """
+    faces = []
+    for index in range(arrays.num_faces):
+        corners = [arrays.vertex(i) for i in arrays.face(index)]
+        depth = sum(p[0] + p[1] + p[2] for p in corners) / len(corners)
+        faces.append((depth, index, corners))
+    faces.sort(key=lambda item: item[0])
+
+    projected = [
+        [((p[0] - p[1]) * _ISO_COS, (p[0] + p[1]) * _ISO_SIN - p[2]) for p in corners]
+        for _, _, corners in faces
+    ]
+    if not projected:
+        return '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d"/>' % (size, size)
+
+    xs = [p[0] for poly in projected for p in poly]
+    ys = [p[1] for poly in projected for p in poly]
+    span = max(max(xs) - min(xs), max(ys) - min(ys)) or 1.0
+    scale = (size - 2 * margin) / span
+    off_x = margin - min(xs) * scale
+    off_y = margin - min(ys) * scale
+
+    parts: List[str] = [
+        '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" '
+        'viewBox="0 0 %d %d">' % (size, size, size, size),
+        '<rect width="100%%" height="100%%" fill="#eef1f4"/>',
+    ]
+    for (_, index, corners), poly in zip(faces, projected):
+        slot = arrays.materials[index] if arrays.materials else 0
+        base = MATERIAL_COLORS[slot % len(MATERIAL_COLORS)]
+        shade = _lambert(corners)
+        color = "#%02x%02x%02x" % tuple(
+            max(0, min(255, int(channel * shade * 255))) for channel in base
+        )
+        points = " ".join("%.2f,%.2f" % (x * scale + off_x, y * scale + off_y) for x, y in poly)
+        parts.append('<polygon points="%s" fill="%s"/>' % (points, color))
+
+    if title:
+        parts.append(
+            '<text x="%d" y="%d" font-family="monospace" font-size="15" '
+            'fill="#333">%s</text>' % (margin, size - margin // 2, title)
+        )
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+def _lambert(corners: List[tuple]) -> float:
+    """Flat shading factor from the face normal, with a fixed key light."""
+    if len(corners) < 3:
+        return 1.0
+    ax, ay, az = corners[0]
+    bx, by, bz = corners[1]
+    cx, cy, cz = corners[2]
+    ux, uy, uz = bx - ax, by - ay, bz - az
+    vx, vy, vz = cx - ax, cy - ay, cz - az
+    nx = uy * vz - uz * vy
+    ny = uz * vx - ux * vz
+    nz = ux * vy - uy * vx
+    length = (nx * nx + ny * ny + nz * nz) ** 0.5
+    if length < 1e-12:
+        return 1.0
+    # Light from the upper front-left, and shade both sides equally so a
+    # back-facing polygon does not come out black.
+    dot = abs((nx * -0.4 + ny * -0.5 + nz * 0.77) / length)
+    return 0.55 + 0.45 * dot
+
+
 def describe(mesh: HalfEdgeMesh) -> str:
     hist = dict(sorted(mesh.valence_histogram().items()))
     interior = sum(hist.values())
@@ -104,6 +192,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--tutte-iters", type=int, default=300)
     ap.add_argument("--square-iters", type=int, default=120)
     ap.add_argument("--size", type=int, default=900)
+    ap.add_argument("--town", action="store_true", help="solve a town and render it isometrically")
+    ap.add_argument("--levels", type=int, default=8)
+    ap.add_argument("--town-seed", type=int, default=None)
+    ap.add_argument("--build-density", type=float, default=0.55)
+    ap.add_argument("--mean-height", type=float, default=3.0)
     ap.add_argument("-o", "--out", default="grid.svg")
     args = ap.parse_args(argv)
 
@@ -116,11 +209,58 @@ def main(argv: Optional[List[str]] = None) -> int:
     mean_sq, min_sq = squareness(mesh)
     print("squareness: mean %.3f  min %.3f" % (mean_sq, min_sq))
 
-    title = "seed=%d rings=%d faces=%d" % (args.seed, args.rings, mesh.num_faces)
+    if args.town:
+        svg = _render_town(mesh, args)
+    else:
+        title = "seed=%d rings=%d faces=%d" % (args.seed, args.rings, mesh.num_faces)
+        svg = mesh_to_svg(mesh, size=args.size, title=title)
+
     with open(args.out, "w", encoding="utf-8") as fh:
-        fh.write(mesh_to_svg(mesh, size=args.size, title=title))
+        fh.write(svg)
     print("wrote %s" % args.out)
     return 0
+
+
+def _render_town(mesh: HalfEdgeMesh, args) -> str:
+    from .builtin_tiles import build_tileset, height_field, initial_domains
+    from .deform import assemble
+    from .lattice import CellLattice
+    from .wfc import Solver
+
+    town_seed = args.seed if args.town_seed is None else args.town_seed
+    lattice = CellLattice(mesh, levels=args.levels)
+    tileset = build_tileset()
+    caps = height_field(
+        lattice,
+        seed=town_seed,
+        density=args.build_density,
+        mean_height=args.mean_height,
+    )
+    solver = Solver(
+        lattice, tileset, seed=town_seed, initial=initial_domains(lattice, tileset, max_level=caps)
+    )
+    result = solver.solve()
+    arrays = assemble(lattice, tileset, result)
+    built = sum(1 for cap in caps if cap > 0)
+    print(
+        "town: %d cells, %d modules, %d faces, %d/%d plots built, %d restarts"
+        % (
+            lattice.num_cells,
+            tileset.num_modules,
+            arrays.num_faces,
+            built,
+            lattice.num_faces,
+            solver.attempt_used,
+        )
+    )
+    title = "seed=%d town=%d rings=%d levels=%d faces=%d" % (
+        args.seed,
+        town_seed,
+        args.rings,
+        args.levels,
+        arrays.num_faces,
+    )
+    return town_to_svg(arrays, size=args.size, title=title)
 
 
 if __name__ == "__main__":

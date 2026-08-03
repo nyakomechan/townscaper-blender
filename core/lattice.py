@@ -76,7 +76,7 @@ class CellLattice:
                 index_in_face[h] = (f, d)
 
         self.lateral: List[List[Optional[Tuple[int, int]]]] = []
-        for f, hes in enumerate(self.face_half_edges):
+        for hes in self.face_half_edges:
             row: List[Optional[Tuple[int, int]]] = []
             for h in hes:
                 twin = mesh.he_twin[h]

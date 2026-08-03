@@ -1,0 +1,26 @@
+schema_version = "1.0.0"
+
+id = "townscaper_wfc"
+version = "0.1.0"
+name = "Townscaper WFC"
+tagline = "Grow irregular quad towns with wave function collapse"
+maintainer = "nyakomechan"
+type = "add-on"
+
+license = ["SPDX:GPL-3.0-or-later"]
+blender_version_min = "4.2.0"
+
+tags = ["Add Mesh", "Geometry Nodes"]
+
+[build]
+# Keep the test suite and scratch output out of the shipped zip.
+paths_exclude_pattern = [
+  "__pycache__/",
+  "/.git/",
+  "/.github/",
+  "/tests/",
+  "/.gitignore",
+  "/pyproject.toml",
+  "/*.zip",
+  "/*.svg",
+]

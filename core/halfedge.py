@@ -161,7 +161,7 @@ class HalfEdgeMesh:
 
         # next() along the boundary: from b, hop to the boundary half-edge
         # leaving b's head.
-        for a, b in boundary_out.items():
+        for b in boundary_out.values():
             head = self.he_origin[self.he_twin[b]]
             nxt = boundary_out.get(head, -1)
             if nxt == -1:

@@ -1,0 +1,259 @@
+"""Scene and object settings.
+
+Two storage styles, used for different things:
+
+* Registered ``PropertyGroup`` for anything a human authors -- typed UI,
+  validation and undo integration come free.
+* Plain ID properties for derived values, which survive the add-on being
+  disabled and can be poked at from the console.
+
+Derived socket hashes are deliberately *not* persisted anywhere.  Recomputing
+them at bake time costs milliseconds, whereas a stale cached hash after someone
+nudges a vertex is a silent and extremely annoying class of bug.
+"""
+
+from __future__ import annotations
+
+import bpy
+from bpy.props import (
+    BoolProperty,
+    EnumProperty,
+    FloatProperty,
+    IntProperty,
+    PointerProperty,
+    StringProperty,
+)
+from bpy.types import Object, PropertyGroup, Scene
+
+
+class TWFC_TileSettings(PropertyGroup):
+    """Per-object overrides for a user-authored tile."""
+
+    weight: FloatProperty(
+        name="Weight",
+        description="How often this tile is picked, relative to the others",
+        default=1.0,
+        min=0.001,
+        soft_max=20.0,
+    )
+    exclude: BoolProperty(
+        name="Exclude",
+        description="Keep this object out of the tileset",
+        default=False,
+    )
+    rotations: EnumProperty(
+        name="Rotations",
+        description="Which quarter turns of this tile the solver may place",
+        items=[
+            ("ALL", "All", "Every 90 degree rotation"),
+            ("NONE", "None", "Only as modelled"),
+            ("HALF", "Half turns", "As modelled and rotated 180 degrees"),
+        ],
+        default="ALL",
+    )
+    override_sockets: BoolProperty(
+        name="Override Sockets",
+        description="Use the sockets typed below instead of the ones scanned from geometry",
+        default=False,
+    )
+    sides: StringProperty(
+        name="Sides",
+        description="Four side sockets, comma separated, e.g. 1s,0s,1,1f",
+        default="",
+    )
+    up: StringProperty(name="Up", default="")
+    down: StringProperty(name="Down", default="")
+    tags: StringProperty(
+        name="Tags",
+        description="Comma separated tags, e.g. air, ground",
+        default="",
+    )
+
+
+class TWFC_Settings(PropertyGroup):
+    """Everything the generator needs, stored on the scene."""
+
+    # -- base grid ---------------------------------------------------------
+    seed: IntProperty(
+        name="Seed",
+        description="Same seed, same town",
+        default=1,
+        min=0,
+    )
+    rings: IntProperty(
+        name="Rings",
+        description="How many rings the front growth runs for; the town's radius",
+        default=8,
+        min=1,
+        max=40,
+    )
+    edge: FloatProperty(
+        name="Cell Size",
+        description="Target edge length of a grid cell",
+        default=1.0,
+        min=0.01,
+        soft_max=10.0,
+        subtype="DISTANCE",
+    )
+    density_shape: FloatProperty(
+        name="Spread",
+        description="Ring circumference scale; below 1 makes a tighter, denser grid",
+        default=1.0,
+        min=0.3,
+        max=2.5,
+    )
+    irregularity: FloatProperty(
+        name="Irregularity",
+        description=(
+            "Share of valence 3 and 5 vertices. Higher is more organic, but "
+            "irregular vertices are what stop cells relaxing square"
+        ),
+        default=0.35,
+        min=0.0,
+        max=1.0,
+    )
+    relax_tutte: IntProperty(
+        name="Tutte Steps",
+        description="Barycentric relaxation steps; this is what guarantees no folded cells",
+        default=300,
+        min=0,
+        max=5000,
+    )
+    relax_square: IntProperty(
+        name="Square Steps",
+        description="Best-fit-square relaxation steps",
+        default=150,
+        min=0,
+        max=2000,
+    )
+
+    # -- town --------------------------------------------------------------
+    levels: IntProperty(
+        name="Levels",
+        description="How many storeys tall the lattice is",
+        default=8,
+        min=1,
+        max=32,
+    )
+    level_height: FloatProperty(
+        name="Storey Height",
+        default=1.0,
+        min=0.01,
+        soft_max=5.0,
+        subtype="DISTANCE",
+    )
+    town_seed: IntProperty(
+        name="Town Seed",
+        description="Reroll the buildings without regrowing the grid",
+        default=1,
+        min=0,
+    )
+    build_density: FloatProperty(
+        name="Density",
+        description="Share of ground plots that carry a building",
+        default=0.55,
+        min=0.0,
+        max=1.0,
+    )
+    mean_height: FloatProperty(
+        name="Mean Height",
+        description="Average building height, in storeys",
+        default=3.0,
+        min=1.0,
+        soft_max=16.0,
+    )
+    height_variation: FloatProperty(
+        name="Height Variation",
+        default=1.0,
+        min=0.0,
+        max=2.0,
+    )
+    height_smoothing: IntProperty(
+        name="District Size",
+        description="How far the height field is smoothed; larger makes broader districts",
+        default=4,
+        min=0,
+        max=20,
+    )
+    cohesion: FloatProperty(
+        name="Cohesion",
+        description="How strongly building footprints clump into blocks",
+        default=0.45,
+        min=0.05,
+        max=0.95,
+    )
+    window_share: FloatProperty(
+        name="Windows",
+        description="Share of walls that get a window",
+        default=0.55,
+        min=0.0,
+        max=1.0,
+    )
+    roof_eagerness: FloatProperty(
+        name="Roof Eagerness",
+        description="How readily a building reaches its height cap instead of stopping short",
+        default=0.8,
+        min=0.05,
+        max=0.99,
+    )
+    attempts: IntProperty(
+        name="Attempts",
+        description="How many times to restart on a contradiction before giving up",
+        default=6,
+        min=1,
+        max=50,
+    )
+
+    # -- tileset -----------------------------------------------------------
+    tileset_source: EnumProperty(
+        name="Tiles",
+        items=[
+            ("BUILTIN", "Built-in", "The procedural tileset shipped with the add-on"),
+            ("COLLECTION", "Collection", "Tiles modelled in a collection, sockets scanned"),
+        ],
+        default="BUILTIN",
+    )
+    tile_collection: PointerProperty(
+        name="Tile Collection",
+        type=bpy.types.Collection,
+        description="Tiles modelled in the unit cube from (0,0,0) to (1,1,1)",
+    )
+    tileset_path: StringProperty(
+        name="Tileset File",
+        subtype="FILE_PATH",
+        default="//tileset.json",
+    )
+
+    # -- output ------------------------------------------------------------
+    grid_name: StringProperty(name="Grid Object", default="TWFC Grid")
+    town_name: StringProperty(name="Town Object", default="TWFC Town")
+    use_modal: BoolProperty(
+        name="Run in Background",
+        description="Solve a slice per timer tick so the UI stays responsive and ESC cancels",
+        default=False,
+    )
+    shade_smooth: BoolProperty(name="Shade Smooth", default=False)
+
+    # -- last run ----------------------------------------------------------
+    last_report: StringProperty(name="Last Report", default="")
+
+
+CLASSES = (TWFC_TileSettings, TWFC_Settings)
+
+
+def settings(context) -> TWFC_Settings:
+    return context.scene.twfc
+
+
+def register() -> None:
+    for cls in CLASSES:
+        bpy.utils.register_class(cls)
+    Scene.twfc = PointerProperty(type=TWFC_Settings)
+    Object.twfc_tile = PointerProperty(type=TWFC_TileSettings)
+
+
+def unregister() -> None:
+    del Object.twfc_tile
+    del Scene.twfc
+    for cls in reversed(CLASSES):
+        bpy.utils.unregister_class(cls)
