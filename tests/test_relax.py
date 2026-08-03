@@ -5,9 +5,11 @@ import pytest
 from core.frontgrow import generate
 from core.halfedge import quad_grid
 from core.relax import (
+    area_stats,
     best_fit_square,
     normalize,
     pin_boundary_to_circle,
+    pulls_for_uniformity,
     relax,
     square_relax,
     squareness,
@@ -170,12 +172,25 @@ def test_relax_yields_a_clean_embedding(seed):
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_relax_reaches_a_usable_squareness(seed):
-    """The mesh builder's unit-cube map is non-rigid, so skew shows up as skewed buildings."""
+    """The mesh builder's unit-cube map is non-rigid, so skew shows up as skewed buildings.
+
+    The bar sits where the default ``uniformity`` puts it: pure shape matching
+    reaches ~0.89 but leaves cells wildly uneven in size, so the default trades
+    some of that away.
+    """
     mesh = generate(rings=8, seed=seed)
     relax(mesh)
     mean, worst = squareness(mesh)
-    assert mean > 0.80
-    assert worst > 0.35
+    assert mean > 0.75
+    assert worst > 0.30
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_the_default_balances_squareness_against_even_areas(seed):
+    mesh = generate(rings=8, seed=seed)
+    relax(mesh)
+    assert squareness(mesh)[0] > 0.78
+    assert area_stats(mesh)[2] < 5.0
 
 
 def test_relax_improves_squareness():
@@ -263,3 +278,106 @@ def test_relax_honours_the_requested_edge_length():
 def test_zero_iterations_is_a_no_op_pass():
     mesh = generate(rings=4, seed=1)
     assert relax(mesh, tutte_iters=0, square_iters=0) == (0, 0)
+
+
+# -- even cell areas --------------------------------------------------------
+
+
+def test_area_stats_of_a_regular_grid_is_perfectly_even():
+    mean, cv, ratio = area_stats(quad_grid(4, 4, spacing=2.0))
+    assert mean == pytest.approx(4.0)
+    assert cv == pytest.approx(0.0, abs=1e-12)
+    assert ratio == pytest.approx(1.0)
+
+
+def test_area_stats_is_scale_invariant():
+    """cv and ratio are dimensionless, so normalising must not move them."""
+    mesh = generate(rings=7, seed=1)
+    relax(mesh, edge=1.0)
+    _, cv_a, ratio_a = area_stats(mesh)
+    normalize(mesh, edge=7.5)
+    _, cv_b, ratio_b = area_stats(mesh)
+    assert cv_a == pytest.approx(cv_b)
+    assert ratio_a == pytest.approx(ratio_b)
+
+
+def test_area_stats_of_an_empty_mesh():
+    from core.halfedge import HalfEdgeMesh
+
+    assert area_stats(HalfEdgeMesh()) == (0.0, 0.0, 1.0)
+
+
+def test_pulls_for_uniformity_is_monotone_and_clamped():
+    assert pulls_for_uniformity(0.0) == (0.0, 0.0)
+    assert pulls_for_uniformity(-5.0) == (0.0, 0.0)
+    assert pulls_for_uniformity(9.0) == pulls_for_uniformity(1.0)
+    sizes = [pulls_for_uniformity(x)[0] for x in (0.0, 0.25, 0.5, 0.75, 1.0)]
+    areas = [pulls_for_uniformity(x)[1] for x in (0.0, 0.25, 0.5, 0.75, 1.0)]
+    assert sizes == sorted(sizes)
+    assert areas == sorted(areas)
+
+
+@pytest.mark.parametrize("seed", [1, 3, 7])
+def test_the_uniformity_dial_evens_out_cell_areas(seed):
+    loose = generate(rings=9, seed=seed)
+    tight = generate(rings=9, seed=seed)
+    relax(loose, uniformity=0.0)
+    relax(tight, uniformity=1.0)
+    assert area_stats(tight)[1] < area_stats(loose)[1]
+    assert area_stats(tight)[2] < area_stats(loose)[2]
+
+
+@pytest.mark.parametrize("seed", [1, 3, 7])
+def test_evening_the_areas_costs_squareness(seed):
+    """The two objectives genuinely compete; the dial is not a free win."""
+    loose = generate(rings=9, seed=seed)
+    tight = generate(rings=9, seed=seed)
+    relax(loose, uniformity=0.0)
+    relax(tight, uniformity=1.0)
+    assert squareness(tight)[0] < squareness(loose)[0]
+
+
+@pytest.mark.parametrize("uniformity", [0.0, 0.5, 1.0])
+def test_no_setting_of_the_dial_folds_a_cell(uniformity):
+    for seed in (2, 5, 11):
+        mesh = generate(rings=8, seed=seed)
+        relax(mesh, uniformity=uniformity)
+        assert mesh.check_geometry() == []
+
+
+def test_the_default_keeps_the_area_spread_in_hand():
+    """Pure shape matching leaves the largest cell ~20x the smallest."""
+    for seed in (1, 3, 7):
+        mesh = generate(rings=10, seed=seed)
+        relax(mesh)
+        _, cv, ratio = area_stats(mesh)
+        assert cv < 0.32
+        assert ratio < 7.0
+
+
+def test_area_pull_alone_drives_areas_together():
+    """Isolate the area term: with no shape term it should nearly equalise."""
+    mesh = generate(rings=9, seed=4)
+    tutte(mesh)
+    normalize(mesh, 1.0)
+    before = area_stats(mesh)[1]
+    square_relax(mesh, iters=300, size_pull=0.0, area_pull=1.0, target_edge=1.0)
+    after = area_stats(mesh)[1]
+    assert after < before * 0.5
+    assert mesh.check_geometry() == []
+
+
+def test_area_pull_zero_leaves_the_shape_pass_untouched():
+    a = generate(rings=6, seed=3)
+    b = generate(rings=6, seed=3)
+    relax(a, size_pull=0.25, area_pull=0.0)
+    relax(b, uniformity=0.0, size_pull=0.25)
+    assert a.vx == pytest.approx(b.vx)
+
+
+def test_explicit_pulls_override_the_dial():
+    a = generate(rings=6, seed=3)
+    b = generate(rings=6, seed=3)
+    relax(a, uniformity=1.0, size_pull=0.0, area_pull=0.0)
+    relax(b, uniformity=0.0)
+    assert a.vx == pytest.approx(b.vx)

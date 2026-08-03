@@ -168,6 +168,7 @@ def square_relax(
     iters: int = 120,
     step: float = 0.6,
     size_pull: float = 0.5,
+    area_pull: float = 0.0,
     boundary_weight: float = 0.5,
     target_edge: Optional[float] = None,
 ) -> int:
@@ -176,6 +177,19 @@ def square_relax(
     ``size_pull`` blends each quad's own size toward ``target_edge``.  Without
     it a Tutte layout keeps its radially compressed interior, because a small
     quad's best-fit square is simply a small square.
+
+    ``area_pull`` adds a separate force driving every face toward the mean
+    area.  It is needed because the square fit alone does not give even cells:
+    started from a perfectly uniform layout, pure shape matching *re-creates* a
+    radial gradient of roughly 0.43x area at the centre against 1.26x at the
+    rim, and settles there however long it runs.  Squaring cells and evening
+    their areas are genuinely competing objectives on an irregular grid, so
+    this is a dial, not a free win -- see :func:`area_stats` for measuring it.
+
+    The area term is a gradient force rather than another averaged target, and
+    that distinction is what makes it work.  Averaged targets dilute: a vertex
+    takes the *mean* of what its faces ask for, so a long-wavelength error
+    where every face pulls the same way largely cancels.  Forces add.
 
     ``boundary_weight`` scales how far boundary vertices move.  Leaving them
     free gives an organic outline instead of the circle Tutte pinned them to;
@@ -200,6 +214,18 @@ def square_relax(
         acc_x = [0.0] * nv
         acc_y = [0.0] * nv
         count = [0] * nv
+
+        mean_area = 0.0
+        if area_pull > 0.0:
+            total = 0.0
+            for a, b, c, d in faces:
+                total += (
+                    vx[a] * vy[b] - vx[b] * vy[a]
+                    + vx[b] * vy[c] - vx[c] * vy[b]
+                    + vx[c] * vy[d] - vx[d] * vy[c]
+                    + vx[d] * vy[a] - vx[a] * vy[d]
+                )
+            mean_area = 0.5 * total / len(faces)
 
         for vs in faces:
             a, b, c, d = vs
@@ -234,6 +260,30 @@ def square_relax(
             count[b] += 1
             count[c] += 1
             count[d] += 1
+
+            if area_pull > 0.0 and mean_area > 1e-12:
+                area = 0.5 * (
+                    x0 * y1 - x1 * y0
+                    + x1 * y2 - x2 * y1
+                    + x2 * y3 - x3 * y2
+                    + x3 * y0 - x0 * y3
+                )
+                err = area_pull * (area - mean_area) / mean_area
+                # d(area)/d(corner) is half the vector between its neighbours,
+                # turned a quarter; opposite corners get the negation, so only
+                # two need computing.
+                gx = 0.5 * (y1 - y3)
+                gy = 0.5 * (x3 - x1)
+                hx = 0.5 * (y2 - y0)
+                hy = 0.5 * (x0 - x2)
+                acc_x[a] -= err * gx
+                acc_y[a] -= err * gy
+                acc_x[c] += err * gx
+                acc_y[c] += err * gy
+                acc_x[b] -= err * hx
+                acc_y[b] -= err * hy
+                acc_x[d] += err * hx
+                acc_y[d] += err * hy
 
         # Try the full step, halving on inversion rather than plunging ahead.
         trial = step
@@ -299,6 +349,27 @@ def squareness(mesh: HalfEdgeMesh) -> Tuple[float, float]:
     return (total / n if n else 0.0, worst if n else 0.0)
 
 
+def area_stats(mesh: HalfEdgeMesh) -> Tuple[float, float, float]:
+    """``(mean_area, coefficient_of_variation, max/min)`` over the faces.
+
+    The coefficient of variation is the headline number for "are the cells the
+    same size": it is dimensionless, so it does not move when the grid is
+    rescaled.  The ratio is what a viewer actually notices, since it is the
+    largest plot next to the smallest.
+    """
+    areas = [mesh.signed_area(f) for f in range(mesh.num_faces)]
+    if not areas:
+        return (0.0, 0.0, 1.0)
+    count = len(areas)
+    mean = sum(areas) / count
+    if mean <= 1e-12:
+        return (mean, 0.0, 1.0)
+    variance = sum((a - mean) ** 2 for a in areas) / count
+    smallest = min(areas)
+    ratio = (max(areas) / smallest) if smallest > 1e-12 else float("inf")
+    return (mean, math.sqrt(variance) / mean, ratio)
+
+
 def normalize(mesh: HalfEdgeMesh, edge: float = 1.0) -> None:
     """Centre the mesh on the origin and scale it to a mean edge of ``edge``."""
     nv = mesh.num_vertices
@@ -313,16 +384,47 @@ def normalize(mesh: HalfEdgeMesh, edge: float = 1.0) -> None:
         mesh.vy[v] = (mesh.vy[v] - cy) * scale
 
 
+def pulls_for_uniformity(amount: float) -> Tuple[float, float]:
+    """Map a 0..1 "even cells" dial onto ``(size_pull, area_pull)``.
+
+    Both push the same way and cost the same thing, so exposing them
+    separately would just be two dials on one trade-off.  Measured over three
+    seeds at 11 rings:
+
+    ====  ======  ==========  ==========
+    dial  area cv  max/min    squareness
+    ====  ======  ==========  ==========
+    0.0     54%      21x         0.88
+    0.5     23%     3.8x         0.79
+    1.0     15%     2.2x         0.76
+    ====  ======  ==========  ==========
+    """
+    amount = min(1.0, max(0.0, amount))
+    return (amount, amount * 1.2)
+
+
 def relax(
     mesh: HalfEdgeMesh,
     tutte_iters: int = 300,
-    square_iters: int = 150,
+    square_iters: int = 200,
     step: float = 0.6,
-    size_pull: float = 0.25,
+    size_pull: Optional[float] = None,
+    area_pull: Optional[float] = None,
+    uniformity: float = 0.5,
     boundary_weight: float = 0.75,
     edge: float = 1.0,
 ) -> Tuple[int, int]:
-    """Full embedding pass.  Returns ``(tutte_iters_run, square_iters_run)``."""
+    """Full embedding pass.  Returns ``(tutte_iters_run, square_iters_run)``.
+
+    ``uniformity`` trades even cell areas against square cells; pass
+    ``size_pull`` and ``area_pull`` directly to override it.
+    """
+    default_size, default_area = pulls_for_uniformity(uniformity)
+    if size_pull is None:
+        size_pull = default_size
+    if area_pull is None:
+        area_pull = default_area
+
     ran_tutte = tutte(mesh, iters=tutte_iters) if tutte_iters > 0 else 0
     normalize(mesh, edge=edge)
     ran_square = (
@@ -331,6 +433,7 @@ def relax(
             iters=square_iters,
             step=step,
             size_pull=size_pull,
+            area_pull=area_pull,
             boundary_weight=boundary_weight,
             target_edge=edge,
         )

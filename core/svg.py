@@ -182,7 +182,7 @@ def describe(mesh: HalfEdgeMesh) -> str:
 
 def main(argv: Optional[List[str]] = None) -> int:
     from .frontgrow import generate
-    from .relax import relax, squareness
+    from .relax import area_stats, relax, squareness
 
     ap = argparse.ArgumentParser(description="Dump a generated base grid as SVG.")
     ap.add_argument("--seed", type=int, default=0)
@@ -190,7 +190,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--density", type=float, default=1.0, help="ring circumference scale")
     ap.add_argument("--no-relax", action="store_true")
     ap.add_argument("--tutte-iters", type=int, default=300)
-    ap.add_argument("--square-iters", type=int, default=120)
+    ap.add_argument("--square-iters", type=int, default=200)
+    ap.add_argument("--uniformity", type=float, default=0.5,
+                    help="0 favours square cells, 1 favours equal areas")
     ap.add_argument("--size", type=int, default=900)
     ap.add_argument("--town", action="store_true", help="solve a town and render it isometrically")
     ap.add_argument("--levels", type=int, default=8)
@@ -202,12 +204,19 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     mesh = generate(rings=args.rings, seed=args.seed, density=args.density)
     if not args.no_relax:
-        relax(mesh, tutte_iters=args.tutte_iters, square_iters=args.square_iters)
+        relax(
+            mesh,
+            tutte_iters=args.tutte_iters,
+            square_iters=args.square_iters,
+            uniformity=args.uniformity,
+        )
 
     print(describe(mesh))
     print("inverted faces: %d" % len(mesh.check_geometry()))
     mean_sq, min_sq = squareness(mesh)
     print("squareness: mean %.3f  min %.3f" % (mean_sq, min_sq))
+    _, area_cv, area_ratio = area_stats(mesh)
+    print("cell area: spread %.1f%%  largest/smallest %.1fx" % (area_cv * 100.0, area_ratio))
 
     if args.town:
         svg = _render_town(mesh, args)

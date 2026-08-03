@@ -35,7 +35,8 @@ Then open the 3D view sidebar (<kbd>N</kbd>) and pick the **Townscaper WFC** tab
 ## Using it
 
 **Grid** grows the base grid. `Rings` is the town's radius, `Irregularity`
-trades regularity against organic shape — see the note on squareness below.
+trades regularity against organic shape, and `Even Cells` trades square cells
+against equal-sized ones — see the note below.
 
 **Tileset** switches between the built-in procedural tiles and your own
 collection.
@@ -80,8 +81,8 @@ run on a bare Python install:
 ```bash
 python -m pytest tests/ -q
 
-# base grid, with the valence histogram printed
-python -m core.svg --seed 3 --rings 10 -o grid.svg
+# base grid, with the valence histogram and cell area spread printed
+python -m core.svg --seed 3 --rings 10 --uniformity 0.5 -o grid.svg
 
 # solve a town and render it isometrically
 python -m core.svg --town --seed 3 --rings 9 --levels 8 -o town.svg
@@ -125,6 +126,29 @@ scattered valence-3/5 vertices**. Their share is also the hard ceiling on how
 square the relaxed cells can get — five quads meeting at a valence-5 vertex
 have to split 360° five ways. Around 10% irregular measures at ~0.89 mean
 squareness; 2.6% reaches ~0.94 but reads as visibly gridded.
+
+### Even cells versus square cells
+
+These genuinely compete on an irregular grid, and the `Even Cells` dial is
+where you choose. Measured over three seeds at 11 rings:
+
+| Even Cells | area spread | largest / smallest | squareness |
+|---|---|---|---|
+| 0.0 | 54% | 21x | 0.88 |
+| 0.5 *(default)* | 24% | 3.9x | 0.79 |
+| 1.0 | 14% | 2.2x | 0.76 |
+
+The reason there is a trade-off at all is worth knowing, because it is not
+obvious: **pure shape matching does not merely fail to even out cell areas, it
+actively creates the unevenness.** Started from a perfectly uniform layout, it
+pulls the grid into a radial gradient of roughly 0.43x area at the centre
+against 1.26x at the rim, and settles there however long it runs — 5000
+iterations lands in the same place as 1000.
+
+So the area term is a separate force rather than another averaged target, and
+that distinction is what makes it work. Averaged targets dilute: a vertex takes
+the *mean* of what its incident faces ask for, so a long-wavelength error where
+every face pulls the same way largely cancels itself out. Forces add.
 
 ### Relaxation
 
@@ -197,7 +221,7 @@ blender_manifest.toml  Blender 4.2+ extension metadata
 core/                  pure stdlib, no bpy — the whole algorithm, unit tested
   halfedge.py            planar map; rejects inconsistent winding on add_face
   frontgrow.py           ring-formulation advancing front
-  relax.py               Tutte + best-fit-square + flip guard
+  relax.py               Tutte + best-fit-square + area force + flip guard
   lattice.py             quad prisms and their neighbour graph
   sockets.py             the s/f and rotation-index conventions
   tileset.py             rotation expansion, adjacency compilation

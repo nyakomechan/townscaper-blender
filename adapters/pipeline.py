@@ -12,7 +12,7 @@ from ..core import builtin_tiles
 from ..core.frontgrow import generate, weights_for_irregularity
 from ..core.halfedge import HalfEdgeMesh
 from ..core.lattice import CellLattice
-from ..core.relax import relax, squareness
+from ..core.relax import area_stats, relax, squareness
 from ..core.tileset import Tileset
 
 MATERIAL_COLORS = (
@@ -36,9 +36,11 @@ def build_grid(settings) -> Tuple[HalfEdgeMesh, dict]:
         mesh,
         tutte_iters=settings.relax_tutte,
         square_iters=settings.relax_square,
+        uniformity=settings.uniformity,
         edge=settings.edge,
     )
     mean, worst = squareness(mesh)
+    _, area_cv, area_ratio = area_stats(mesh)
     histogram = mesh.valence_histogram()
     interior = sum(histogram.values()) or 1
     return mesh, {
@@ -46,6 +48,8 @@ def build_grid(settings) -> Tuple[HalfEdgeMesh, dict]:
         "vertices": mesh.num_vertices,
         "squareness": mean,
         "worst_squareness": worst,
+        "area_cv": area_cv,
+        "area_ratio": area_ratio,
         "regular_share": histogram.get(4, 0) / interior,
         "inverted": len(mesh.check_geometry()),
     }
@@ -87,6 +91,11 @@ def initial_domains(
 
 def describe_grid(stats: dict) -> str:
     return (
-        "%d cells, %.0f%% regular, squareness %.2f"
-        % (stats["faces"], stats["regular_share"] * 100.0, stats["squareness"])
+        "%d cells, %.0f%% regular, squareness %.2f, area spread %.1fx"
+        % (
+            stats["faces"],
+            stats["regular_share"] * 100.0,
+            stats["squareness"],
+            stats["area_ratio"],
+        )
     )

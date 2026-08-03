@@ -112,6 +112,18 @@ class TWFC_Settings(PropertyGroup):
         min=0.0,
         max=1.0,
     )
+    uniformity: FloatProperty(
+        name="Even Cells",
+        description=(
+            "Trade square cells against equal-sized ones. Squaring cells and "
+            "evening their areas genuinely compete on an irregular grid: at 0 "
+            "the largest plot is around 20x the smallest, at 1 around 2x, but "
+            "cells get less square along the way"
+        ),
+        default=0.5,
+        min=0.0,
+        max=1.0,
+    )
     relax_tutte: IntProperty(
         name="Tutte Steps",
         description="Barycentric relaxation steps; this is what guarantees no folded cells",
