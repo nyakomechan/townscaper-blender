@@ -12,8 +12,12 @@ them at bake time costs milliseconds, whereas a stale cached hash after someone
 nudges a vertex is a silent and extremely annoying class of bug.
 """
 
-from __future__ import annotations
-
+# NOTE: deliberately no ``from __future__ import annotations`` here.  Blender
+# declares properties as class annotations and reads them back from
+# ``__annotations__`` at registration; under PEP 563 every one of them would be
+# the *string* "IntProperty(...)" instead of the property object, and
+# register_class silently skips anything that is not a property.  The add-on
+# would install cleanly and come up with an entirely empty panel.
 import bpy
 from bpy.props import (
     BoolProperty,
@@ -74,6 +78,27 @@ class TWFC_Settings(PropertyGroup):
     """Everything the generator needs, stored on the scene."""
 
     # -- base grid ---------------------------------------------------------
+    grid_method: EnumProperty(
+        name="Method",
+        description="How the base grid is built",
+        items=[
+            (
+                "TRIPAIR",
+                "Triangle Pairing",
+                "Pair up triangles of a hex lattice, then subdivide every face. "
+                "Far more even plot sizes, and it holds that evenness as the "
+                "grid grows",
+            ),
+            (
+                "FRONT",
+                "Front Growth",
+                "Grow the grid outward one closed ring at a time. Keeps more "
+                "vertices at valence 4, but the cells spread out in size the "
+                "wider the grid gets",
+            ),
+        ],
+        default="TRIPAIR",
+    )
     seed: IntProperty(
         name="Seed",
         description="Same seed, same town",
@@ -82,10 +107,21 @@ class TWFC_Settings(PropertyGroup):
     )
     rings: IntProperty(
         name="Rings",
-        description="How many rings the front growth runs for; the town's radius",
+        description="Radius of the grid, in cells from the centre outward",
         default=8,
         min=1,
         max=40,
+    )
+    coast: FloatProperty(
+        name="Coastline",
+        description=(
+            "How far the outline departs from the bare hexagon the lattice "
+            "hands over: it rounds off first, then picks up a wobble. Triangle "
+            "Pairing only"
+        ),
+        default=0.35,
+        min=0.0,
+        max=1.0,
     )
     edge: FloatProperty(
         name="Cell Size",
@@ -106,7 +142,9 @@ class TWFC_Settings(PropertyGroup):
         name="Irregularity",
         description=(
             "Share of valence 3 and 5 vertices. Higher is more organic, but "
-            "irregular vertices are what stop cells relaxing square"
+            "irregular vertices are what stop cells relaxing square. Under "
+            "Triangle Pairing this is how many triangles are left unpaired, "
+            "each of which becomes three cells meeting at a point"
         ),
         default=0.35,
         min=0.0,

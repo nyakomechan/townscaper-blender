@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import List, Optional, Sequence, Tuple
 
-from ..core import builtin_tiles
+from ..core import builtin_tiles, tripair
 from ..core.frontgrow import generate, weights_for_irregularity
 from ..core.halfedge import HalfEdgeMesh
 from ..core.lattice import CellLattice
@@ -32,21 +32,43 @@ MATERIAL_COLORS = (
 
 
 def build_grid(settings) -> Tuple[HalfEdgeMesh, dict]:
-    """Grow and relax the base grid.  Returns the mesh and a stats dict."""
-    mesh = generate(
-        rings=settings.rings,
-        seed=settings.seed,
-        edge=settings.edge,
-        density=settings.density_shape,
-        valence_weights=weights_for_irregularity(settings.irregularity),
-    )
-    relax(
-        mesh,
-        tutte_iters=settings.relax_tutte,
-        square_iters=settings.relax_square,
-        uniformity=settings.uniformity,
-        edge=settings.edge,
-    )
+    """Build and relax the base grid.  Returns the mesh and a stats dict."""
+    size_pull, area_pull = pulls_for_uniformity(settings.uniformity)
+
+    if getattr(settings, "grid_method", "TRIPAIR") == "TRIPAIR":
+        mesh = tripair.generate(
+            rings=settings.rings,
+            seed=settings.seed,
+            edge=settings.edge,
+            share=tripair.share_for_irregularity(settings.irregularity),
+            coast=getattr(settings, "coast", 0.35),
+        )
+        # No Tutte here.  The lattice already hands over a fold-free, nearly
+        # uniform embedding, and pinning the boundary to a circle would throw
+        # away the coastline along with it.
+        square_relax(
+            mesh,
+            iters=settings.relax_square,
+            size_pull=size_pull,
+            area_pull=area_pull,
+            target_edge=settings.edge,
+        )
+        normalize(mesh, edge=settings.edge)
+    else:
+        mesh = generate(
+            rings=settings.rings,
+            seed=settings.seed,
+            edge=settings.edge,
+            density=settings.density_shape,
+            valence_weights=weights_for_irregularity(settings.irregularity),
+        )
+        relax(
+            mesh,
+            tutte_iters=settings.relax_tutte,
+            square_iters=settings.relax_square,
+            uniformity=settings.uniformity,
+            edge=settings.edge,
+        )
 
     variety = getattr(settings, "plot_variety", 0.0)
     plain_faces = mesh.num_faces
@@ -56,7 +78,6 @@ def build_grid(settings) -> Tuple[HalfEdgeMesh, dict]:
         # layout just relaxed and start over from a circle.  The new vertices
         # sit on existing edges and at face centroids, so nothing is folded to
         # begin with and the flip guard covers the rest.
-        size_pull, area_pull = pulls_for_uniformity(settings.uniformity)
         square_relax(
             mesh,
             iters=settings.relax_square,

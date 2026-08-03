@@ -6,8 +6,12 @@ window manager's progress cursor.  The town solve is the one that gets a modal
 path, in :mod:`.ops_solve`.
 """
 
-from __future__ import annotations
-
+# NOTE: deliberately no ``from __future__ import annotations`` here.  Blender
+# declares properties as class annotations and reads them back from
+# ``__annotations__`` at registration; under PEP 563 every one of them would be
+# the *string* "IntProperty(...)" instead of the property object, and
+# register_class silently skips anything that is not a property.  The add-on
+# would install cleanly and come up with an entirely empty panel.
 import bpy
 from bpy.types import Operator
 

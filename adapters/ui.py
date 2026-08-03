@@ -23,6 +23,7 @@ class TWFC_PT_grid(_Base, Panel):
     def draw(self, context):
         cfg = settings(context)
         layout = self.layout
+        layout.prop(cfg, "grid_method", expand=True)
 
         row = layout.row(align=True)
         row.prop(cfg, "seed")
@@ -31,7 +32,10 @@ class TWFC_PT_grid(_Base, Panel):
         column = layout.column(align=True)
         column.prop(cfg, "rings")
         column.prop(cfg, "edge")
-        column.prop(cfg, "density_shape")
+        if cfg.grid_method == "TRIPAIR":
+            column.prop(cfg, "coast", slider=True)
+        else:
+            column.prop(cfg, "density_shape")
         column.prop(cfg, "irregularity", slider=True)
         column.prop(cfg, "uniformity", slider=True)
         column.prop(cfg, "plot_variety", slider=True)
@@ -48,7 +52,11 @@ class TWFC_PT_grid_relax(_Base, Panel):
     def draw(self, context):
         cfg = settings(context)
         column = self.layout.column(align=True)
-        column.prop(cfg, "relax_tutte")
+        # Triangle pairing starts from a lattice that is already fold-free, so
+        # it skips Tutte entirely and the step count would be a lie.
+        tutte = column.row()
+        tutte.enabled = cfg.grid_method == "FRONT"
+        tutte.prop(cfg, "relax_tutte")
         column.prop(cfg, "relax_square")
 
 

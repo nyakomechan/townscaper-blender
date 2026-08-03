@@ -1,8 +1,9 @@
 # Townscaper WFC
 
-A Blender add-on that grows Townscaper-like towns: an irregular all-quad grid
-built by advancing-front growth, then buildings placed on it with wave function
-collapse.
+A Blender add-on that grows Townscaper-like towns: an irregular all-quad grid,
+then buildings placed on it with wave function collapse. Two grid generators
+are included — triangle pairing on a hex lattice, and ring-formulation
+advancing-front growth.
 
 | base grid | solved town |
 |---|---|
@@ -12,10 +13,10 @@ Both rendered by `core` alone, with no Blender involved.
 
 ## What it does
 
-1. **Grows a quad grid** by advancing front, closing one whole ring of the
-   front per pass. Interior vertices land strictly in valence 3–5.
-2. **Relaxes it** — Tutte first for a provably fold-free embedding, then a
-   closed-form best-fit-square pass for the Townscaper look.
+1. **Builds an irregular quad grid**, by one of two methods. Interior vertices
+   land strictly in valence 3–5 either way.
+2. **Relaxes it** with a closed-form best-fit-square pass, for the Townscaper
+   look.
 3. **Stacks it into a lattice** of quad prisms, `levels` storeys tall.
 4. **Solves the town** with WFC over `(tile, rotation)` modules.
 5. **Builds one mesh**, mapping unit-cube tile geometry onto each irregular
@@ -34,10 +35,12 @@ Then open the 3D view sidebar (<kbd>N</kbd>) and pick the **Townscaper WFC** tab
 
 ## Using it
 
-**Grid** grows the base grid. `Rings` is the town's radius, `Irregularity`
-trades regularity against organic shape, `Even Cells` trades square cells
-against equal-sized ones, and `Plot Variety` subdivides the roomier cells to
-mix in smaller plots — see the notes below.
+**Grid** builds the base grid. `Method` picks between triangle pairing (the
+default) and front growth; `Rings` is the town's radius; `Coastline` is how far
+the outline leaves the bare hexagon the lattice hands over; `Irregularity`
+trades regularity against organic shape; `Even Cells` trades square cells
+against equal-sized ones; and `Plot Variety` subdivides the roomier cells to
+mix in smaller plots. All of these are covered below.
 
 **Tileset** switches between the built-in procedural tiles and your own
 collection.
@@ -85,6 +88,10 @@ python -m pytest tests/ -q
 # base grid, with the valence histogram and cell area spread printed
 python -m core.svg --seed 3 --rings 10 --uniformity 0.5 -o grid.svg
 
+# the other generator, and the bare hexagon it starts from
+python -m core.svg --method front --seed 3 --rings 10 -o front.svg
+python -m core.svg --seed 3 --rings 10 --coast 0 -o hexagon.svg
+
 # mix in smaller plots by subdividing along grid chords
 python -m core.svg --seed 3 --rings 10 --plot-variety 0.3 -o varied.svg
 
@@ -94,7 +101,65 @@ python -m core.svg --town --seed 3 --rings 9 --levels 8 -o town.svg
 
 ## How it works
 
-### The grid: ring-formulation advancing front
+### The grid, method 1: triangle pairing
+
+The default, and the construction Townscaper itself uses. Four stages, of
+which only the middle two are interesting:
+
+1. **Triangulate** a hexagonal patch of the regular triangular lattice.
+2. **Pair** adjacent triangles into quads. The matching does not have to be
+   perfect; whatever is left over stays a triangle.
+3. **Subdivide**: an `n`-gon becomes `n` quads around its centroid.
+4. **Relax** toward squares.
+
+Stage 3 is what makes the result all-quad *regardless* of how stage 2 went,
+which is exactly why stage 2 can be a plain random matching with no
+completeness requirement. A leftover triangle is not a defect — it becomes
+three cells meeting at a valence-3 point, which is the characteristic
+Townscaper Y-junction. `Irregularity` is precisely how many pairings to undo.
+
+Valence is the whole difficulty. After stage 3 a vertex's valence depends only
+on what it was before:
+
+| vertex | valence after subdivision |
+|---|---|
+| original lattice | unchanged (one midpoint per incident edge) |
+| edge midpoint | 4 interior, 3 on the boundary |
+| face centroid | 3 for a leftover triangle, 4 for a quad |
+
+So midpoints and centroids can never break the `[3, 5]` bound, and the only
+vertices that can are original lattice ones. An interior lattice vertex starts
+at valence 6 and each pairing across one of its edges drops it by one; at most
+three of its six triangles can pair off across it, so the range is `[3, 6]`.
+Valence 6 is the single failure case, and it means something very specific:
+
+> A vertex keeps valence 6 exactly when **none** of its six incident edges was
+> paired across — which forces every one of its six triangles to have been
+> paired across its *opposite* edge instead.
+
+That characterisation is what makes the repair pass correct. Undoing one of
+those pairings restores an edge that does not touch the vertex, so the
+vertex's own valence is untouched, and the two triangles it frees are adjacent
+across an edge that does. A plain random matching leaves valence 6 on ~0.7% of
+interior vertices; preferring edges whose endpoints still have a high valence
+takes that to 0.1%, and the repair clears the rest. The tests check that an
+unrepaired matching really does violate the bound, so the repair is not
+guarding a hypothetical.
+
+**No Tutte pass here.** The lattice already hands over an embedding that is
+fold-free and nearly uniform; running Tutte would pin the outline to a circle
+and throw away the one thing this construction is good at.
+
+`Coastline` reshapes the hexagon the lattice gives, rounding it toward an
+equal-area disk first and then adding a low-frequency wobble. The rounding half
+is deliberately the smaller effect, because there is not much of it to have: a
+hexagon and a disk of the same area differ by only ~9% in radius. Carving
+leaves debris — detached islands, ears hanging off by one edge, and pinch
+vertices where two fans touch at a point — so a prune pass runs until the patch
+is a clean disk again. A pinch is not cosmetic: `finalize()` rejects it
+outright, since the vertex would need two outgoing boundary half-edges.
+
+### The grid, method 2: ring-formulation advancing front
 
 Classical paving (Blacker & Stephenson; White & Kinney) glues one element at a
 time onto the front, which is where its two well-known failure modes come from:
@@ -130,6 +195,29 @@ scattered valence-3/5 vertices**. Their share is also the hard ceiling on how
 square the relaxed cells can get — five quads meeting at a valence-5 vertex
 have to split 360° five ways. Around 10% irregular measures at ~0.89 mean
 squareness; 2.6% reaches ~0.94 but reads as visibly gridded.
+
+### Which method to use
+
+Triangle pairing is the default. The two are close at small sizes and part
+company as the grid grows, because front growth hands Tutte a topology and lets
+it find the geometry, and **Tutte compresses toward the centre harder the wider
+the patch gets**. The lattice starts uniform, so triangle pairing is flat.
+Four seeds each, otherwise at the shipped defaults:
+
+| method | cells | squareness | area spread |
+|---|---|---|---|
+| triangle pairing | 164 | 0.852 | 10.4% |
+| triangle pairing | 965 | 0.847 | 11.8% |
+| triangle pairing | 1772 | 0.845 | 12.2% |
+| front growth | 119 | 0.874 | 14.2% |
+| front growth | 627 | 0.818 | 24.8% |
+| front growth | 1155 | 0.811 | 31.1% |
+
+Squareness at a *given* size is close to a tie, and front growth is not simply
+worse: it keeps 96% of interior vertices at valence 4 against 79% here, and
+valence is the hard ceiling on squareness. If you want a grid that reads as
+regular, that is the one to pick. If you want even plot sizes at town scale,
+or the Y-junctions that make Townscaper look like Townscaper, take the default.
 
 ### Even cells versus square cells
 
@@ -255,6 +343,7 @@ __init__.py            bl_info + register; the only file that must see bpy
 blender_manifest.toml  Blender 4.2+ extension metadata
 core/                  pure stdlib, no bpy — the whole algorithm, unit tested
   halfedge.py            planar map; rejects inconsistent winding on add_face
+  tripair.py             triangle pairing + ortho subdivision (the default)
   frontgrow.py           ring-formulation advancing front
   relax.py               Tutte + best-fit-square + area force + flip guard
   refine.py              chord insertion, for mixed plot sizes
@@ -276,22 +365,22 @@ the package is named `bl_ext.<repo>.townscaper_wfc` as an extension and
 `<folder>` as a legacy add-on. An absolute `import core` would pass under
 pytest and break as an extension; a test asserts against it.
 
-## If the front growth ever misbehaves
+## If a generator ever misbehaves
 
-It has not in testing — 60 seeds × 10 rings with zero invariant violations —
-and `generate()` validates and reseeds on failure regardless. But the
-documented fallback, should the ring formulation prove unstable at some size,
-is Townscaper's own construction, as described by Oskar Stålberg and
-implemented in Boris the Brave's Sylves: take a triangle lattice, merge
-adjacent triangles into quads pairwise, then apply Conway *ortho* subdivision
-so everything becomes quads.
+Neither has in testing, and both `generate()` functions validate their own
+output and reseed on failure rather than handing a broken mesh downstream where
+it would surface as a baffling tileset or relaxation bug.
 
-That construction is unconditionally all-quad with no front, closure or
-deadlock to manage, and the subdivision hands you a valid planar embedding for
-free. The catch is valence: naive random pairing leaves valence-6 vertices
-behind, because a large planar triangulation cannot have max degree ≤ 5
-(`Σdeg = 6V − 2B − 6`). Degree-aware matching plus an augmenting-path repair
-pass is what brings it inside 3–5.
+- Front growth: 60 seeds × 10 rings, zero invariant violations.
+- Triangle pairing: 80 configurations across sizes 2–14, coastlines 0–1 and
+  four seeds each, zero violations. The repair pass is the part most likely to
+  need attention if something does go wrong; `pair_triangles(..., repair=False)`
+  isolates it, and the test suite uses exactly that to check the bound really
+  is violated without it.
+
+Both validate topology, interior valence and the Gauss–Bonnet index before
+returning. Since these are theorems rather than heuristics, a failure means a
+construction bug, not an unlucky seed.
 
 ## Licence
 

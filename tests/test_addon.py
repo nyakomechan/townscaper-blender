@@ -218,6 +218,81 @@ def test_preferences_would_use_package_not_name():
         assert "addons[__name__]" not in source
 
 
+# -- the PEP 563 trap -------------------------------------------------------
+
+
+def _declares_properties(tree):
+    """Class-body annotations whose annotation is a call, i.e. bpy properties."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            for stmt in node.body:
+                if isinstance(stmt, ast.AnnAssign) and stmt.value is None:
+                    if isinstance(stmt.annotation, ast.Call):
+                        yield node.name, stmt.target.id
+
+
+def test_property_modules_do_not_postpone_annotations():
+    """``from __future__ import annotations`` silently empties the whole UI.
+
+    Blender declares properties as class annotations and reads them straight
+    back out of ``__annotations__`` at registration.  Under PEP 563 every one
+    of them is the *string* ``"IntProperty(...)"`` rather than the property
+    object, and ``register_class`` skips whatever is not a property -- so the
+    add-on installs cleanly, registers without error, and comes up with panels
+    that raise on the first ``layout.prop``.  Nothing else catches this.
+    """
+    for path in sorted((ROOT / "adapters").glob("*.py")) + [ROOT / "__init__.py"]:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        declared = list(_declares_properties(tree))
+        if not declared:
+            continue
+        postponed = any(
+            isinstance(node, ast.ImportFrom)
+            and node.module == "__future__"
+            and any(alias.name == "annotations" for alias in node.names)
+            for node in tree.body
+        )
+        assert not postponed, "%s declares %d properties (%s, ...) but postpones annotations" % (
+            path.name,
+            len(declared),
+            declared[0][1],
+        )
+
+
+def test_registered_properties_survive_as_objects(addon):
+    """The runtime half of the check above, on the classes actually registered."""
+    from importlib import import_module
+
+    props = import_module("%s.adapters.props" % PACKAGE)
+    for cls in props.CLASSES:
+        annotations = getattr(cls, "__annotations__", {})
+        assert annotations, "%s registers no properties at all" % cls.__name__
+        strings = [name for name, value in annotations.items() if isinstance(value, str)]
+        assert strings == [], "%s: %s would not register" % (cls.__name__, strings)
+
+
+def test_every_setting_the_ui_draws_actually_exists(addon):
+    """A panel naming a property that is not declared raises at draw time."""
+    from importlib import import_module
+
+    props = import_module("%s.adapters.props" % PACKAGE)
+    declared = set(props.TWFC_Settings.__annotations__)
+    declared |= set(props.TWFC_TileSettings.__annotations__)
+
+    tree = ast.parse((ROOT / "adapters" / "ui.py").read_text(encoding="utf-8"))
+    drawn = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "prop" and len(node.args) >= 2:
+            name = node.args[1]
+            if isinstance(name, ast.Constant) and isinstance(name.value, str):
+                drawn.add(name.value)
+    assert drawn, "found no layout.prop() calls to check"
+    assert drawn <= declared, "ui.py draws undeclared settings: %s" % sorted(drawn - declared)
+
+
 # -- packaging --------------------------------------------------------------
 
 
@@ -281,6 +356,120 @@ def test_legacy_bl_info_is_present_for_old_blender():
             assert info["blender"] < (4, 2, 0)
             return
     pytest.fail("bl_info not found")
+
+
+# -- the pipeline, driven by the settings the UI actually declares ----------
+
+
+def _settings_from_defaults(props, **overrides):
+    """A stand-in scene settings object built from the declared defaults.
+
+    Reading the defaults off the ``PropertyGroup`` rather than hard-coding them
+    means these tests exercise what a fresh scene really hands the pipeline,
+    and a default that the pipeline cannot cope with fails here.
+    """
+    values = {}
+    for name, prop in props.TWFC_Settings.__annotations__.items():
+        values[name] = prop.kwargs.get("default")
+    values.update(overrides)
+    return types.SimpleNamespace(**values)
+
+
+@pytest.fixture
+def pipeline(addon):
+    return importlib.import_module("%s.adapters.pipeline" % PACKAGE)
+
+
+@pytest.fixture
+def defaults(addon):
+    return importlib.import_module("%s.adapters.props" % PACKAGE)
+
+
+@pytest.mark.parametrize("method", ["TRIPAIR", "FRONT"])
+def test_build_grid_runs_on_the_shipped_defaults(pipeline, defaults, method):
+    cfg = _settings_from_defaults(defaults, grid_method=method, rings=5)
+    mesh, stats = pipeline.build_grid(cfg)
+    assert mesh.check_all() == []
+    assert stats["faces"] == mesh.num_faces
+    assert stats["inverted"] == 0
+    assert 0.0 < stats["squareness"] <= 1.0
+    assert stats["split_faces"] == 0  # plot_variety defaults to off
+
+
+@pytest.mark.parametrize("method", ["TRIPAIR", "FRONT"])
+def test_build_grid_honours_plot_variety(pipeline, defaults, method):
+    cfg = _settings_from_defaults(
+        defaults, grid_method=method, rings=5, plot_variety=0.4
+    )
+    mesh, stats = pipeline.build_grid(cfg)
+    assert mesh.check_all() == []
+    assert stats["split_faces"] > 0
+
+
+def test_build_grid_defaults_to_triangle_pairing(pipeline, defaults):
+    """An old scene, saved before the setting existed, must still generate."""
+    cfg = _settings_from_defaults(defaults, rings=5)
+    del cfg.grid_method
+    mesh, _ = pipeline.build_grid(cfg)
+    assert mesh.check_all() == []
+
+
+def test_the_two_methods_give_different_grids(pipeline, defaults):
+    a, _ = pipeline.build_grid(_settings_from_defaults(defaults, grid_method="TRIPAIR", rings=5))
+    b, _ = pipeline.build_grid(_settings_from_defaults(defaults, grid_method="FRONT", rings=5))
+    assert a.num_faces != b.num_faces
+
+
+def test_triangle_pairing_beats_front_growth_on_even_cells(pipeline, defaults):
+    """The measurement behind making it the default.
+
+    Squareness is a near tie at these sizes and is deliberately not asserted:
+    front growth keeps 96% of its vertices at valence 4 against 79% here, and
+    valence is what caps squareness.  Even cell areas are the real difference.
+    """
+    _, pair = pipeline.build_grid(
+        _settings_from_defaults(defaults, grid_method="TRIPAIR", rings=6)
+    )
+    _, front = pipeline.build_grid(
+        _settings_from_defaults(defaults, grid_method="FRONT", rings=8)
+    )
+    assert pair["area_cv"] < front["area_cv"]
+    assert pair["area_ratio"] < front["area_ratio"]
+
+
+def test_triangle_pairing_holds_its_quality_as_the_grid_grows(pipeline, defaults):
+    """Where the two methods really part company.
+
+    Front growth hands Tutte a topology and lets it find the geometry, and
+    Tutte compresses toward the centre harder the wider the patch gets -- its
+    area spread runs 14% at 119 cells to 31% at 1155.  The lattice starts
+    uniform, so this method is flat: 10% at 164 cells, 12% at 1772.
+    """
+    small = pipeline.build_grid(
+        _settings_from_defaults(defaults, grid_method="TRIPAIR", rings=4)
+    )[1]
+    large = pipeline.build_grid(
+        _settings_from_defaults(defaults, grid_method="TRIPAIR", rings=10)
+    )[1]
+    assert large["faces"] > 5 * small["faces"]
+    assert large["area_cv"] < small["area_cv"] * 1.5
+    assert large["squareness"] > small["squareness"] - 0.05
+
+
+def test_a_town_solves_on_a_triangle_paired_grid(pipeline, defaults):
+    cfg = _settings_from_defaults(defaults, grid_method="TRIPAIR", rings=4, levels=5)
+    mesh, _ = pipeline.build_grid(cfg)
+    lattice = pipeline.build_lattice(mesh, cfg)
+    tileset = pipeline.builtin_tileset(cfg)
+    caps = pipeline.height_caps(lattice, cfg)
+    domains = pipeline.initial_domains(lattice, tileset, cfg, caps)
+
+    solver_module = importlib.import_module("%s.core.wfc" % PACKAGE)
+    solver = solver_module.Solver(
+        lattice, tileset, seed=cfg.town_seed, initial=domains, attempts=cfg.attempts
+    )
+    result = solver.solve()
+    assert len(result) == lattice.num_cells
 
 
 def test_the_addon_module_survives_without_blender():

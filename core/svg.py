@@ -181,13 +181,28 @@ def describe(mesh: HalfEdgeMesh) -> str:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    from .frontgrow import generate
-    from .relax import area_stats, relax, squareness
+    from . import tripair
+    from .frontgrow import generate, weights_for_irregularity
+    from .relax import (
+        area_stats,
+        normalize,
+        pulls_for_uniformity,
+        relax,
+        square_relax,
+        squareness,
+    )
 
     ap = argparse.ArgumentParser(description="Dump a generated base grid as SVG.")
+    ap.add_argument("--method", choices=("tripair", "front"), default="tripair",
+                    help="tripair pairs triangles of a hex lattice; front grows rings")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--rings", type=int, default=8)
-    ap.add_argument("--density", type=float, default=1.0, help="ring circumference scale")
+    ap.add_argument("--coast", type=float, default=0.35,
+                    help="tripair only: how far the outline leaves the bare hexagon")
+    ap.add_argument("--irregularity", type=float, default=0.35,
+                    help="share of valence 3 and 5 vertices")
+    ap.add_argument("--density", type=float, default=1.0,
+                    help="front only: ring circumference scale")
     ap.add_argument("--no-relax", action="store_true")
     ap.add_argument("--tutte-iters", type=int, default=300)
     ap.add_argument("--square-iters", type=int, default=200)
@@ -204,21 +219,40 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("-o", "--out", default="grid.svg")
     args = ap.parse_args(argv)
 
-    mesh = generate(rings=args.rings, seed=args.seed, density=args.density)
-    if not args.no_relax:
-        relax(
-            mesh,
-            tutte_iters=args.tutte_iters,
-            square_iters=args.square_iters,
-            uniformity=args.uniformity,
+    size_pull, area_pull = pulls_for_uniformity(args.uniformity)
+    if args.method == "tripair":
+        mesh = tripair.generate(
+            rings=args.rings,
+            seed=args.seed,
+            share=tripair.share_for_irregularity(args.irregularity),
+            coast=args.coast,
         )
+        if not args.no_relax:
+            # Tutte is skipped: the lattice embedding is already fold-free, and
+            # pinning the boundary to a circle would erase the coastline.
+            square_relax(mesh, iters=args.square_iters, size_pull=size_pull,
+                         area_pull=area_pull, target_edge=1.0)
+            normalize(mesh, 1.0)
+    else:
+        mesh = generate(
+            rings=args.rings,
+            seed=args.seed,
+            density=args.density,
+            valence_weights=weights_for_irregularity(args.irregularity),
+        )
+        if not args.no_relax:
+            relax(
+                mesh,
+                tutte_iters=args.tutte_iters,
+                square_iters=args.square_iters,
+                uniformity=args.uniformity,
+            )
+
     if args.plot_variety > 0.0:
         from .refine import refine
-        from .relax import normalize, pulls_for_uniformity, square_relax
 
         plain = mesh.num_faces
         mesh = refine(mesh, amount=args.plot_variety, seed=args.seed, mode="widest")
-        size_pull, area_pull = pulls_for_uniformity(args.uniformity)
         square_relax(
             mesh,
             iters=args.square_iters,
@@ -239,7 +273,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.town:
         svg = _render_town(mesh, args)
     else:
-        title = "seed=%d rings=%d faces=%d" % (args.seed, args.rings, mesh.num_faces)
+        title = "%s seed=%d rings=%d faces=%d" % (
+            args.method,
+            args.seed,
+            args.rings,
+            mesh.num_faces,
+        )
         svg = mesh_to_svg(mesh, size=args.size, title=title)
 
     with open(args.out, "w", encoding="utf-8") as fh:
