@@ -131,6 +131,12 @@ def initial_domains(
     settings,
     field: Optional[Occupancy] = None,
 ) -> List[int]:
+    """Domains with the boundary conditions and, if there is one, the field.
+
+    The same call serves both tileset sources: pinning is keyed off the tiles'
+    own corner-state tags, so a hand-modelled collection that declares them
+    gets exactly the behaviour the built-in tiles do.
+    """
     return builtin_tiles.initial_domains(lattice, tileset, occupancy=field)
 
 

@@ -38,6 +38,7 @@ from .sockets import (
     SYMMETRIC,
     HSocket,
     VSocket,
+    rotation_class,
 )
 
 #: Coordinates are rounded onto this grid before hashing.
@@ -202,15 +203,16 @@ class SocketRegistry:
             self._next_v += 1
             self._vertical[canonical] = base
 
-        if all(turn == canonical for turn in turns):
-            return VSocket(base, INVARIANT)
-
-        # rot is how many quarter turns take the canonical form to this one, so
-        # that turning the tile by k simply adds k -- matching rotate_v().
-        for r in range(4):
-            if turns[r] == canonical:
-                return VSocket(base, (4 - r) % 4)
-        return VSocket(base, 0)  # pragma: no cover - min() guarantees a hit
+        # The period is how many quarter turns bring the profile back to
+        # itself.  Reading it off matters for the half-turn case: such a
+        # profile is neither invariant nor a plain rotation index, and pushing
+        # it into one would make the tile's own 0 and 2 turns disagree about a
+        # shape they physically share.
+        period = len(set(turns))
+        # rot counts the quarter turns taking the canonical form to this one,
+        # so turning the tile by k simply adds k -- matching rotate_v().
+        steps = (4 - turns.index(canonical)) % 4
+        return VSocket(base, rotation_class(period, steps))
 
 
 def scan_tile(

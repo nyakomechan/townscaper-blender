@@ -45,46 +45,29 @@ from .occupancy import (
     CORNER_AIR,
     CORNER_BODY,
     CORNER_ROOF,
+    GROUND_SOCKET,
+    RIM_SOCKET,
+    SKY_SOCKET,
     Occupancy,
     all_keys,
+    canonical_states,
+    format_states,
+    pack_key,
+    rotate_states,
+    rotation_classes,
+    sockets_for_states,
+    solid_mask,
     unpack_key,
 )
-from .sockets import FLIPPED, NORMAL, SYMMETRIC, HSocket, VSocket
 from .tileset import Tile, TileMesh, Tileset
 
-# -- sockets ------------------------------------------------------------------
-
-#: A side socket is the ordered pair of corner states it shows, so the tile
-#: across the edge -- which sees the same two grid vertices in the opposite
-#: order -- presents the mirror.  That is exactly what the ``s``/``f`` flip
-#: classes encode, so no extra machinery is needed.  ``_pair(AIR, AIR)`` comes
-#: out as base 0 symmetric, which is the reserved air socket.
-def side_socket(a: int, b: int) -> HSocket:
-    if a == b:
-        return HSocket(a * 3 + b, SYMMETRIC)
-    lo, hi = (a, b) if a < b else (b, a)
-    return HSocket(lo * 3 + hi, NORMAL if a < b else FLIPPED)
-
-
-def mask_socket(mask: int) -> VSocket:
-    """Vertical socket carrying the exact set of solid corners.
-
-    Making it the *mask* rather than a plain solid/empty flag is what keeps the
-    tileset correct on its own: a tower can only be stacked where the solid
-    regions actually line up, so WFC would build valid buildings even with no
-    occupancy field driving it.
-    """
-    return VSocket(mask)
-
-
-#: What sits below level 0.  Distinct from every mask socket, so a ground tile
-#: can only ever be at level 0 and a body tile can never be.
-GROUND = VSocket(100)
-#: What sits above the top level: nothing solid.
-SKY = mask_socket(0)
-#: Beyond an edge of the base grid.  Shoreline vertices never fill (see
-#: :class:`core.occupancy.Occupancy`), so a rim side always shows air/air.
-RIM = side_socket(CORNER_AIR, CORNER_AIR)
+# The socket vocabulary lives in :mod:`core.occupancy` rather than here,
+# because it belongs to the model rather than to this particular tileset: a
+# hand-modelled tile derives its sockets from the same functions and welds to
+# these without either side knowing about the other.
+GROUND = GROUND_SOCKET
+SKY = SKY_SOCKET
+RIM = RIM_SOCKET
 
 # -- materials ----------------------------------------------------------------
 
@@ -335,40 +318,56 @@ def has_step(states: Sequence[int]) -> bool:
     )
 
 
-def solid_mask(states: Sequence[int]) -> int:
-    return sum(1 << d for d in range(4) if states[d] != CORNER_AIR)
-
-
-def body_mask(states: Sequence[int]) -> int:
-    return sum(1 << d for d in range(4) if states[d] == CORNER_BODY)
-
-
 def key_tag(key: int) -> str:
     return "key%d" % key
+
+
+def state_tile(
+    states: Sequence[int],
+    ground: bool = False,
+    window: bool = False,
+    weight: float = 1.0,
+    mesh: Optional[TileMesh] = None,
+    name: Optional[str] = None,
+) -> Tile:
+    """One tile realising a set of corner states, expanded over its rotations.
+
+    Authored as a *rotation class*, not a concrete orientation: the sockets and
+    the mesh are those of the canonical form, and the tileset's own rotation
+    machinery covers the other three.  That is the difference between 24 meshes
+    and 81 -- and it only works because :func:`~core.occupancy.mask_socket`
+    survives rotation, including for the corner sets that are unchanged by a
+    half turn.
+    """
+    sides, up, down = sockets_for_states(states, ground=ground)
+    tags = {key_tag(pack_key(states)), "ground" if ground else "body"}
+    if solid_mask(states) == 0:
+        # An empty cell is what lets a column stop, and the solver needs it
+        # tagged so inactive faces can be forced to it.
+        tags.add("air")
+    return Tile(
+        name=name
+        or "%s%s%s" % (format_states(states), "g" if ground else "", "w" if window else ""),
+        sides=sides,
+        up=up,
+        down=down,
+        weight=weight,
+        mesh=cell_mesh(states, ground=ground, window=window) if mesh is None else mesh,
+        tags=frozenset(tags),
+    )
 
 
 def build_tileset(window_share: float = 0.45) -> Tileset:
     """Every structural class, at ground level and above, with window variants.
 
-    Tiles are enumerated at concrete orientations with ``rotations=(0,)`` rather
-    than as rotation classes.  The alternative would be to carry the corner
-    states in a rotatable vertical socket, and that is quietly broken for the
-    states with two-fold symmetry: rotating such a tile by two gives the same
-    physical mask but a different rotation index, so the socket would refuse a
-    join that is geometrically fine.  Enumerating is a few more modules and no
-    special cases.
+    Only the 24 rotation classes are authored; the tileset expands each over
+    the orientations it actually has, which comes to the same 81 modules a
+    concrete enumeration would give.
     """
     share = min(1.0, max(0.0, window_share))
     tiles: List[Tile] = []
 
-    for key in all_keys():
-        states = unpack_key(key)
-        mask = solid_mask(states)
-        sides = tuple(
-            side_socket(states[d], states[(d + 1) % 4]) for d in range(4)
-        )
-        up = mask_socket(body_mask(states))
-
+    for states in rotation_classes():
         variants: List[Tuple[bool, float]] = [(False, 1.0)]
         if has_wall(states):
             variants = [(False, 1.0 - share), (True, share)]
@@ -378,38 +377,75 @@ def build_tileset(window_share: float = 0.45) -> Tileset:
 
         for ground in (False, True):
             for window, weight in variants:
-                tags = {key_tag(key), "ground" if ground else "body"}
-                if mask == 0:
-                    # An empty cell is what lets a column stop, and the solver
-                    # needs it tagged so inactive faces can be forced to it.
-                    tags.add("air")
-                tiles.append(
-                    Tile(
-                        name="k%d%s%s" % (key, "g" if ground else "", "w" if window else ""),
-                        sides=sides,  # type: ignore[arg-type]
-                        up=up,
-                        down=GROUND if ground else mask_socket(mask),
-                        weight=weight,
-                        mesh=cell_mesh(states, ground=ground, window=window),
-                        rotations=(0,),
-                        tags=frozenset(tags),
-                    )
-                )
+                tiles.append(state_tile(states, ground=ground, window=window, weight=weight))
 
     return Tileset(tiles, ground=GROUND, sky=SKY, rim=RIM)
 
 
 def key_module_masks(tileset: Tileset) -> Dict[Tuple[int, bool], int]:
-    """``(key, is_ground) -> bitmask of the modules that realise it``."""
+    """``(key, is_ground) -> bitmask of the modules that realise it``.
+
+    A tile's tag carries the *canonical* corner states it was authored in, so a
+    module's actual states are that canonical form turned by the module's own
+    rotation.  Works for any tileset that tags its tiles this way, hand-modelled
+    or procedural.
+    """
     lookup: Dict[Tuple[int, bool], int] = {}
     for module in tileset.modules:
         tags = tileset.tiles[module.tile].tags
-        key = next((int(t[3:]) for t in tags if t.startswith("key")), None)
-        if key is None:
+        canonical = next((int(t[3:]) for t in tags if t.startswith("key")), None)
+        if canonical is None:
             continue
-        entry = (key, "ground" in tags)
+        states = rotate_states(unpack_key(canonical), module.rotation)
+        entry = (pack_key(states), "ground" in tags)
         lookup[entry] = lookup.get(entry, 0) | (1 << module.index)
     return lookup
+
+
+def is_occupancy_keyed(tileset: Tileset) -> bool:
+    """Does this tileset speak the corner-state model at all?
+
+    A scanned collection whose tiles declare no corner states is an ordinary
+    WFC tileset with its own socket vocabulary, and the occupancy field means
+    nothing to it.
+    """
+    return any(
+        any(tag.startswith("key") for tag in tile.tags) for tile in tileset.tiles
+    )
+
+
+def missing_keys(tileset: Tileset) -> List[Tuple[int, bool]]:
+    """``(key, is_ground)`` combinations no module covers.
+
+    What a tileset author needs to know: a cell the occupancy field asks for
+    one of these has an empty domain, which the solver reports as a
+    contradiction rather than as the missing tile it actually is.
+    """
+    lookup = key_module_masks(tileset)
+    return [
+        (key, ground)
+        for key in all_keys()
+        for ground in (True, False)
+        if not lookup.get((key, ground))
+    ]
+
+
+def missing_shapes(tileset: Tileset) -> List[Tuple[str, bool]]:
+    """The same gaps, grouped into the shapes somebody would actually model.
+
+    Reporting all four orientations of one unmodelled shape separately would
+    make a tileset look three tiles further from finished than it is.
+    """
+    seen = set()
+    out: List[Tuple[str, bool]] = []
+    for key, ground in missing_keys(tileset):
+        canonical, _ = canonical_states(unpack_key(key))
+        entry = (format_states(canonical), ground)
+        if entry in seen:
+            continue
+        seen.add(entry)
+        out.append(entry)
+    return out
 
 
 def initial_domains(

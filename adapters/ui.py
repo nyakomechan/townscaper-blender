@@ -101,6 +101,15 @@ class TWFC_PT_tile_object(_Base, Panel):
         layout.label(text=context.active_object.name, icon="MESH_DATA")
 
         column = layout.column(align=True)
+        column.prop(tile, "corner_states")
+        column.prop(tile, "level")
+        if not tile.corner_states.strip():
+            # Naming a mesh "wall_RAAA" is enough; say so rather than making
+            # people fill the field in twice.
+            column.label(text="Blank: read from the object name", icon="INFO")
+
+        layout.separator()
+        column = layout.column(align=True)
         column.prop(tile, "weight")
         column.prop(tile, "rotations")
         column.prop(tile, "tags")

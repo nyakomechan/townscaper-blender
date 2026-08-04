@@ -63,23 +63,56 @@ can cancel with <kbd>Esc</kbd>.
 
 Model each tile inside the unit cube from `(0,0,0)` to `(1,1,1)` — the **Add
 Tile Guide** button drops in a wireframe cube to work in. Put them in one
-collection, select it, and press **Scan Sockets**. The add-on reads the
-cross-section your tile presents on each cube face and derives sockets from it,
-so tiles that physically weld are the ones the solver will place next to each
-other.
+collection, select it, and press **Scan Sockets**.
 
-Per-tile settings live in the sidebar under *Active Tile*: weight, which
-rotations are allowed, tags, and manual socket overrides.
+There are two ways to author a set, and they are genuinely different.
 
-Two things to know:
+**Corner-state tiles**, which get the Townscaper behaviour. Tell each tile
+which of the four corners it is built around and it joins the occupancy field:
+click a vertex and your walls close around it, exactly as the built-in ones do.
+State it as four letters in local corner order — `A` empty, `R` solid with roof
+on top, `B` solid and carrying on upward — either in the *Corners* field or just
+in the object's name, so a mesh called `wall_RAAA` needs no settings at all.
+Sockets then come from the states rather than from the geometry, which is what
+lets your tiles and the built-in ones speak the same language.
+
+There are 24 such shapes, two of which draw nothing and are supplied for you,
+so **a complete set is 22 meshes**:
+
+![the 24 shapes](docs/shapes.svg)
+
+One mesh covers up to four of the 81 orientations, because the scanner hands
+the tile to the tileset's rotation machinery. And by default one mesh serves
+both the ground storey and the ones above — they differ only in what they meet
+below, so unless your tile carries its own foundation there is nothing to model
+twice. *Storey* on the tile overrides that when it does.
+
+Press **Scan Sockets** and the report says how many of the 24 are still
+missing, by name. A gap is worth knowing about: a cell the field asks for a
+shape you have not modelled has no tile to place, and the solver reports that
+as a contradiction rather than as the missing mesh it actually is.
+
+**Free-form tiles**, for anything that is not a building. Leave the corner
+states blank and the add-on reads the cross-section your tile presents on each
+cube face and derives sockets from that, so tiles that physically weld are the
+ones the solver will place next to each other. Such a collection is an ordinary
+WFC tileset with its own vocabulary; the occupancy field does not apply to it,
+and the solver decides everything from the sockets alone. The two styles can be
+mixed in one collection.
+
+Per-tile settings live in the sidebar under *Active Tile*: corner states,
+storey, weight, allowed rotations, tags, and manual socket overrides.
+
+Three things to know:
 
 - **Geometry cannot tell you what *should* meet.** Profile hashing proves two
   tiles weld; "no roof directly under a wall" has no geometric signature.
-  That is what the override and tag fields are for, and it is where tileset
-  authoring time actually goes.
+  That is what the override and tag fields are for, and it is where free-form
+  tileset authoring time actually goes.
 - **Sockets are never cached.** They are rederived on every scan. A stale hash
   left behind after you nudge a vertex would be a silent and miserable bug;
   rescanning costs milliseconds.
+- **Manual overrides beat both**, states and scanned geometry alike.
 
 ## Without Blender
 
@@ -271,6 +304,28 @@ the exact set of solid corners rather than a plain solid/empty flag, so a tower
 can only stack where the solid regions actually line up, and running the solver
 with open domains still produces valid buildings — just arbitrary ones.
 
+### 24 shapes, 81 orientations, and a socket that had to learn to turn
+
+The 81 classes are 24 shapes under rotation, and a tile is authored as a
+rotation class so nobody models the same wall four times. That only works if a
+tile's sockets turn with it, and the vertical one could not.
+
+A vertical socket is a base plus a rotation index, or "invariant" for a profile
+unchanged by every quarter turn. Neither describes a profile that repeats every
+*half* turn — the corner set `0b0101`, say. Turn such a tile by two and it is
+the shape it started as, but the index has advanced from 0 to 2 and the socket
+refuses a join that welds perfectly well. It is a completeness bug rather than
+a soundness one — nothing invalid is ever allowed — and it was in the
+geometry-scanning path too, where two-fold symmetry is common in exactly the
+tiles people author by hand.
+
+The fix is two extra phase classes for period-2 profiles, which is enough
+because such a profile has exactly two orientations and a quarter turn swaps
+them. `mask_socket` then satisfies `rotate_v(socket(m), k) == socket(rotate(m,
+k))` for all 16 masks and all four turns, which the tests assert directly. With
+that, the built-in tileset drops from 81 authored tiles to 24 and expands to
+the same 290 modules.
+
 ### Which method to use
 
 Triangle pairing is the default. The two are close at small sizes and part
@@ -430,7 +485,7 @@ __init__.py            bl_info + register; the only file that must see bpy
 blender_manifest.toml  Blender 4.2+ extension metadata
 core/                  pure stdlib, no bpy — the whole algorithm, unit tested
   halfedge.py            planar map; rejects inconsistent winding on add_face
-  occupancy.py           which vertex columns are inside a building
+  occupancy.py           the corner-state model: field, sockets, 24 shapes
   tripair.py             triangle pairing + ortho subdivision (the default)
   frontgrow.py           ring-formulation advancing front
   relax.py               Tutte + best-fit-square + area force + flip guard
@@ -446,6 +501,7 @@ core/                  pure stdlib, no bpy — the whole algorithm, unit tested
 adapters/              everything that touches bpy
 tests/                 pytest; excluded from the shipped zip
 tilesets/default.json  the built-in tileset, exported
+docs/shapes_sheet.py   regenerates docs/shapes.svg, the modelling reference
 ```
 
 Every internal import is relative and preferences use `__package__`, because

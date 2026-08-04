@@ -292,3 +292,134 @@ def test_a_regular_grid_works_too():
     field = occupancy.generate(lat, seed=1, density=0.5)
     assert 0 < len(field.solid_vertices()) < field.num_vertices
     assert all(field.can_fill(v) for v in lat.mesh.interior_vertices())
+
+
+# -- the socket vocabulary --------------------------------------------------
+
+
+def test_state_letters_round_trip():
+    from core.occupancy import format_states, parse_states
+
+    for key in all_keys():
+        states = unpack_key(key)
+        assert parse_states(format_states(states)) == states
+
+
+def test_parse_states_rejects_nonsense():
+    from core.occupancy import parse_states
+
+    for text in ("", "RAA", "RAAAA", "RAXA", "1234"):
+        with pytest.raises(ValueError):
+            parse_states(text)
+
+
+def test_states_can_be_read_out_of_an_object_name():
+    from core.occupancy import CORNER_ROOF, find_states
+
+    assert find_states("wall_RAAA") == (CORNER_ROOF, CORNER_AIR, CORNER_AIR, CORNER_AIR)
+    assert find_states("RAAA") == (CORNER_ROOF, CORNER_AIR, CORNER_AIR, CORNER_AIR)
+    assert find_states("tile.RAAA.001") == (CORNER_ROOF, CORNER_AIR, CORNER_AIR, CORNER_AIR)
+    assert find_states("plain_wall") is None
+    assert find_states("") is None
+
+
+def test_a_side_socket_mirrors_across_the_edge():
+    from core.occupancy import side_socket
+    from core.sockets import h_compatible, mirror_h
+
+    states = (CORNER_AIR, CORNER_ROOF, CORNER_BODY)
+    for a in states:
+        for b in states:
+            assert h_compatible(side_socket(a, b), side_socket(b, a))
+            assert mirror_h(side_socket(a, b)) == side_socket(b, a)
+
+
+def test_mask_socket_turns_in_step_with_the_mask():
+    """What makes 24 authored shapes cover all 81 orientations."""
+    from core.occupancy import mask_socket, rotate_mask
+    from core.sockets import rotate_v
+
+    for mask in range(16):
+        for steps in range(4):
+            assert rotate_v(mask_socket(mask), steps) == mask_socket(rotate_mask(mask, steps))
+
+
+def test_the_half_turn_masks_are_the_ones_that_needed_a_phase_class():
+    from core.occupancy import mask_socket, rotate_mask
+    from core.sockets import HALF_A, HALF_B, INVARIANT
+
+    for mask in range(16):
+        period = len({rotate_mask(mask, r) for r in range(4)})
+        rot = mask_socket(mask).rot
+        if period == 1:
+            assert rot == INVARIANT
+        elif period == 2:
+            assert rot in (HALF_A, HALF_B)
+        else:
+            assert rot in (0, 1, 2, 3)
+    assert {m for m in range(16) if mask_socket(m).rot in (HALF_A, HALF_B)} == {0b0101, 0b1010}
+
+
+def test_a_rotated_tile_presents_the_rotated_states_sockets():
+    from core.occupancy import rotate_states, sockets_for_states
+    from core.sockets import rotate_v
+
+    for key in all_keys():
+        states = unpack_key(key)
+        for ground in (False, True):
+            sides, up, down = sockets_for_states(states, ground=ground)
+            for steps in range(4):
+                want = sockets_for_states(rotate_states(states, steps), ground=ground)
+                turned = (
+                    tuple(sides[(d - steps) % 4] for d in range(4)),
+                    rotate_v(up, steps),
+                    rotate_v(down, steps),
+                )
+                assert turned == want, (key, steps, ground)
+
+
+def test_ground_never_matches_a_mask():
+    from core.occupancy import GROUND_SOCKET, mask_socket
+    from core.sockets import v_compatible
+
+    for mask in range(16):
+        assert not v_compatible(GROUND_SOCKET, mask_socket(mask))
+        assert not v_compatible(mask_socket(mask), GROUND_SOCKET)
+
+
+# -- rotation classes -------------------------------------------------------
+
+
+def test_there_are_twenty_four_shapes_covering_all_eighty_one_orientations():
+    from core.occupancy import canonical_states, rotate_states, rotation_classes
+
+    classes = rotation_classes()
+    assert len(classes) == 24
+    covered = set()
+    for states in classes:
+        for steps in range(4):
+            covered.add(pack_key(rotate_states(states, steps)))
+    assert covered == set(all_keys())
+    # and each one really is the canonical member of its own class
+    assert all(canonical_states(s)[0] == s for s in classes)
+
+
+def test_canonical_states_reports_the_turns_back_to_the_original():
+    from core.occupancy import canonical_states, rotate_states
+
+    for key in all_keys():
+        states = unpack_key(key)
+        canonical, steps = canonical_states(states)
+        assert rotate_states(canonical, steps) == states
+
+
+def test_only_two_shapes_have_no_geometry_to_model():
+    from core.builtin_tiles import has_step, has_wall
+    from core.occupancy import rotation_classes
+
+    silent = [
+        s
+        for s in rotation_classes()
+        if not has_wall(s) and not has_step(s) and CORNER_ROOF not in s
+    ]
+    assert silent == [(CORNER_AIR,) * 4, (CORNER_BODY,) * 4]

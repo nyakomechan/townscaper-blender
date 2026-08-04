@@ -55,6 +55,34 @@ class TWFC_TileSettings(PropertyGroup):
         ],
         default="ALL",
     )
+    corner_states: StringProperty(
+        name="Corners",
+        description=(
+            "Which of the four corners this tile is built around, as four "
+            "letters in local corner order: A empty, R solid with roof on top, "
+            "B solid and continuing upward. e.g. RAAA. Setting this puts the "
+            "tile under the occupancy field, and its sockets come from the "
+            "states rather than from scanned geometry. Left blank, the scanner "
+            "looks for four such letters in the object name"
+        ),
+        default="",
+    )
+    level: EnumProperty(
+        name="Storey",
+        description="Which storeys this tile may be placed on",
+        items=[
+            (
+                "BOTH",
+                "Both",
+                "One mesh serving level 0 and the storeys above. They differ "
+                "only in what they meet below, so unless the tile has its own "
+                "foundation or terrain there is nothing to model twice",
+            ),
+            ("UPPER", "Upper Only", "Storeys above the ground"),
+            ("GROUND", "Ground Only", "Level 0, where the tile meets the terrain"),
+        ],
+        default="BOTH",
+    )
     override_sockets: BoolProperty(
         name="Override Sockets",
         description="Use the sockets typed below instead of the ones scanned from geometry",

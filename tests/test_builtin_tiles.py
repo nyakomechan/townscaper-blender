@@ -18,7 +18,6 @@ from core.builtin_tiles import (
     RIDGE,
     RIM,
     SKY,
-    body_mask,
     build_tileset,
     cell_mesh,
     has_step,
@@ -26,14 +25,25 @@ from core.builtin_tiles import (
     initial_domains,
     key_module_masks,
     key_tag,
-    mask_socket,
-    side_socket,
-    solid_mask,
+    missing_keys,
 )
 from core.deform import assemble
 from core.frontgrow import generate
 from core.lattice import CellLattice
-from core.occupancy import CORNER_AIR, CORNER_BODY, CORNER_ROOF, all_keys, pack_key, unpack_key
+from core.occupancy import (
+    CORNER_AIR,
+    CORNER_BODY,
+    CORNER_ROOF,
+    all_keys,
+    body_mask,
+    format_states,
+    mask_socket,
+    pack_key,
+    rotation_classes,
+    side_socket,
+    solid_mask,
+    unpack_key,
+)
 from core.relax import relax
 from core.sockets import FLIPPED, NORMAL, SYMMETRIC, h_compatible, mirror_h, v_compatible
 from core.wfc import Solver
@@ -118,11 +128,17 @@ def test_the_tileset_is_coherent(share):
     assert build_tileset(window_share=share).validate() == []
 
 
-def test_tiles_are_placed_only_as_authored():
-    """Concrete orientations, not rotation classes -- see build_tileset."""
+def test_tiles_are_authored_as_rotation_classes():
+    """24 shapes, expanded by the tileset into the 81 orientations."""
     tileset = build_tileset()
-    assert all(m.rotation == 0 for m in tileset.modules)
-    assert tileset.num_modules == len(tileset.tiles)
+    assert len(rotation_classes()) == 24
+    assert len(tileset.tiles) < tileset.num_modules
+    assert {m.rotation for m in tileset.modules} == {0, 1, 2, 3}
+
+
+def test_every_key_and_level_is_covered():
+    for share in (0.0, 0.45, 1.0):
+        assert missing_keys(build_tileset(window_share=share)) == []
 
 
 def test_the_tileset_stays_small_enough_to_solve_fast():
@@ -146,8 +162,8 @@ def test_exactly_two_classes_draw_nothing():
         if tile.mesh is None or tile.mesh.is_empty:
             empty.add(tile.name)
     assert empty == {
-        "k%d" % pack_key((CORNER_AIR,) * 4),
-        "k%d" % pack_key((CORNER_BODY,) * 4),
+        format_states((CORNER_AIR,) * 4),
+        format_states((CORNER_BODY,) * 4),
     }
 
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 import bpy
 from bpy.types import Operator
 
+from ..core import builtin_tiles
 from ..core.deform import assemble
 from ..core.frontgrow import GrowthError
 from ..core.wfc import SolveFailure, Solver
@@ -50,10 +51,15 @@ def _prepare(context, cfg):
     tileset, materials = _resolve_tileset(context, cfg)
 
     # The occupancy field is the town's design: which vertex columns are inside
-    # a building.  It only means anything to the built-in tileset, whose tiles
-    # are keyed off corner states; a scanned collection speaks its own socket
-    # vocabulary and is left to the solver alone.
-    field = pipeline.build_occupancy(lattice, cfg) if cfg.tileset_source == "BUILTIN" else None
+    # a building.  It applies to any tileset whose tiles declare corner states,
+    # which the built-in one always does and a scanned collection does when its
+    # objects are named or tagged for it.  A collection that declares none is an
+    # ordinary WFC tileset with its own vocabulary, and is left to the solver.
+    field = (
+        pipeline.build_occupancy(lattice, cfg)
+        if builtin_tiles.is_occupancy_keyed(tileset)
+        else None
+    )
     domains = pipeline.initial_domains(lattice, tileset, cfg, field)
     if field is not None:
         stats = dict(stats, **field.stats())

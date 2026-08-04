@@ -12,6 +12,8 @@ mirror classes are written ``"3"`` and ``"3f"`` and mate only with each other.
 rather than mirrored.  So a vertical socket carries a rotation index and only
 mates at the same index (``"v3_0"``), unless the profile is unchanged by all
 four rotations, in which case it is invariant and mates at any (``"v3i"``).
+A profile that repeats every *half* turn is neither, and gets one of two phase
+classes instead (``"v3h0"`` / ``"v3h1"``) -- see :data:`HALF_A`.
 
 A prerequisite that has to hold or all of this quietly breaks: the half-edge
 map must be consistently oriented, so the two faces sharing an edge traverse it
@@ -30,6 +32,24 @@ FLIPPED = 2
 
 #: Vertical rotation index meaning "unchanged by any rotation".
 INVARIANT = -1
+
+#: The two phases of a profile that repeats every *half* turn.
+#:
+#: A plain rotation index cannot describe one.  Take a profile whose quarter
+#: turns read ``A B A B``: turning the tile by two lands on the same shape it
+#: started from, but ``rot`` would have advanced from 0 to 2 and the socket
+#: would refuse a join that welds perfectly well.  It is a completeness bug
+#: rather than a soundness one -- nothing invalid is ever allowed -- but it
+#: costs variety and can manufacture contradictions, and two-fold symmetry is
+#: common in exactly the tiles people author by hand.
+#:
+#: Two sentinels are enough because such a profile has exactly two distinct
+#: orientations, and a quarter turn simply swaps them.
+HALF_A = -2
+HALF_B = -3
+
+#: Rotation classes that are not a plain 0-3 index.
+_HALF = (HALF_A, HALF_B)
 
 
 class HSocket(NamedTuple):
@@ -80,7 +100,26 @@ def rotate_v(socket: VSocket, steps: int) -> VSocket:
     """Rotating a tile by ``steps`` quarter turns rotates its vertical profile."""
     if socket.rot == INVARIANT:
         return socket
+    if socket.rot in _HALF:
+        if steps % 2 == 0:
+            return socket
+        return VSocket(socket.base, HALF_B if socket.rot == HALF_A else HALF_A)
     return VSocket(socket.base, (socket.rot + steps) % 4)
+
+
+def rotation_class(period: int, steps: int) -> int:
+    """The ``rot`` value for a profile of ``period`` turned by ``steps``.
+
+    ``period`` is how many quarter turns bring the profile back to itself: 1 for
+    a fully symmetric one, 2 for a half-turn symmetric one, 4 for the rest.
+    """
+    if period == 1:
+        return INVARIANT
+    if period == 2:
+        return HALF_A if steps % 2 == 0 else HALF_B
+    if period == 4:
+        return steps % 4
+    raise ValueError("rotational period must be 1, 2 or 4, got %d" % period)
 
 
 def mirror_h(socket: HSocket) -> HSocket:
@@ -104,6 +143,8 @@ def format_h(socket: HSocket) -> str:
 def format_v(socket: VSocket) -> str:
     if socket.rot == INVARIANT:
         return "v%di" % socket.base
+    if socket.rot in _HALF:
+        return "v%dh%d" % (socket.base, 0 if socket.rot == HALF_A else 1)
     return "v%d_%d" % (socket.base, socket.rot)
 
 
@@ -125,6 +166,11 @@ def parse_v(text: str) -> VSocket:
     body = text[1:]
     if body.endswith("i"):
         return VSocket(int(body[:-1]), INVARIANT)
+    if "h" in body:
+        base, _, phase = body.partition("h")
+        if phase not in ("0", "1"):
+            raise ValueError("half-turn phase must be 0 or 1: %r" % text)
+        return VSocket(int(base), HALF_A if phase == "0" else HALF_B)
     if "_" not in body:
         raise ValueError("vertical socket needs a rotation index or 'i': %r" % text)
     base, _, rot = body.partition("_")

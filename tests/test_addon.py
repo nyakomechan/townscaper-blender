@@ -472,6 +472,195 @@ def test_a_town_solves_on_a_triangle_paired_grid(pipeline, defaults):
     assert len(result) == lattice.num_cells
 
 
+# -- hand-modelled tiles under the occupancy field --------------------------
+
+
+class _FakeTileSettings:
+    def __init__(self, corner_states="", level="BOTH", **kwargs):
+        self.corner_states = corner_states
+        self.level = level
+        self.weight = kwargs.get("weight", 1.0)
+        self.rotations = kwargs.get("rotations", "ALL")
+        self.tags = kwargs.get("tags", "")
+        self.exclude = kwargs.get("exclude", False)
+        self.override_sockets = False
+        self.sides = self.up = self.down = ""
+
+
+class _FakeObject:
+    """Just enough of a Blender object for the scanner."""
+
+    def __init__(self, name, verts, faces, settings=None):
+        self.name = name
+        self.twfc_tile = settings if settings is not None else _FakeTileSettings()
+        self._mesh = (verts, faces, [0] * len(faces))
+        self.material_slots = []
+
+
+def _hand_modelled_collection(addon):
+    """One object per shape a person would actually model.
+
+    The two silent classes are left out on purpose: they draw nothing, so no
+    object could stand for them and the scanner has to supply them itself.
+    Each object serves both storeys, which is the default.
+    """
+    core_occupancy = importlib.import_module("%s.core.occupancy" % PACKAGE)
+    builtin = importlib.import_module("%s.core.builtin_tiles" % PACKAGE)
+
+    objects = []
+    for states in core_occupancy.rotation_classes():
+        mesh = builtin.cell_mesh(states, ground=False)
+        if mesh.is_empty:
+            continue
+        objects.append(
+            _FakeObject(
+                "tile_%s" % core_occupancy.format_states(states),
+                list(mesh.verts),
+                [list(f) for f in mesh.faces],
+            )
+        )
+    return objects
+
+
+@pytest.fixture
+def scanner(addon, monkeypatch):
+    scan = importlib.import_module("%s.adapters.socket_scan" % PACKAGE)
+    build_mod = importlib.import_module("%s.adapters.build" % PACKAGE)
+
+    def fake_iter(collection):
+        return list(collection)
+
+    def fake_evaluated(context, obj):
+        return obj._mesh
+
+    monkeypatch.setattr(build_mod, "iter_mesh_objects", fake_iter)
+    monkeypatch.setattr(build_mod, "evaluated_mesh", fake_evaluated)
+    return scan
+
+
+def test_twenty_two_modelled_shapes_cover_all_eighty_one_orientations(addon, scanner):
+    """The payoff: one mesh per shape, the tileset supplies the rest."""
+    builtin = importlib.import_module("%s.core.builtin_tiles" % PACKAGE)
+    objects = _hand_modelled_collection(addon)
+    assert len(objects) == 22  # one mesh per shape that has any geometry
+
+    tileset = scanner.scan_collection(
+        None, objects, ground=builtin.GROUND, sky=builtin.SKY, rim=builtin.RIM
+    )
+    assert builtin.is_occupancy_keyed(tileset)
+    assert builtin.missing_shapes(tileset) == []
+    assert builtin.missing_keys(tileset) == []
+    assert tileset.validate() == []
+
+
+def test_the_scanner_supplies_the_two_shapes_nobody_can_model(addon, scanner):
+    builtin = importlib.import_module("%s.core.builtin_tiles" % PACKAGE)
+    core_occupancy = importlib.import_module("%s.core.occupancy" % PACKAGE)
+
+    tileset = scanner.scan_collection(
+        None,
+        _hand_modelled_collection(addon),
+        ground=builtin.GROUND,
+        sky=builtin.SKY,
+        rim=builtin.RIM,
+    )
+    supplied = {
+        core_occupancy.format_states((core_occupancy.CORNER_AIR,) * 4),
+        core_occupancy.format_states((core_occupancy.CORNER_BODY,) * 4),
+    }
+    names = {t.name for t in tileset.tiles}
+    assert supplied <= names
+    assert {n + "g" for n in supplied} <= names
+
+
+def test_one_object_can_serve_both_storeys(addon, scanner):
+    """The default, and what keeps the count at 22 objects rather than 44."""
+    verts = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 0.0, 1.0), (0.0, 0.0, 1.0)]
+    obj = _FakeObject("tile_RAAA", verts, [[0, 1, 2, 3]])
+    tileset = scanner.scan_collection(None, [obj])
+    from_object = [t for t in tileset.tiles if t.name.startswith("tile_RAAA")]
+    assert {t.name for t in from_object} == {"tile_RAAA", "tile_RAAA.ground"}
+    assert {"ground" in t.tags for t in from_object} == {True, False}
+    # one mesh, shared
+    assert from_object[0].mesh.faces == from_object[1].mesh.faces
+
+
+def test_a_tile_can_be_restricted_to_one_storey(addon, scanner):
+    verts = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 0.0, 1.0), (0.0, 0.0, 1.0)]
+    for level, expected in (("UPPER", {False}), ("GROUND", {True})):
+        obj = _FakeObject(
+            "tile_RAAA", verts, [[0, 1, 2, 3]], _FakeTileSettings(level=level)
+        )
+        tileset = scanner.scan_collection(None, [obj])
+        made = [t for t in tileset.tiles if t.name.startswith("tile_RAAA")]
+        assert len(made) == 1
+        assert {"ground" in t.tags for t in made} == expected
+
+
+def test_a_tile_takes_its_states_from_its_name(addon, scanner):
+    core_occupancy = importlib.import_module("%s.core.occupancy" % PACKAGE)
+    obj = _FakeObject("wall_RAAA", [(0.0, 0.0, 0.0)], [])
+    states = scanner.corner_states_of(obj, obj.twfc_tile)
+    assert states == core_occupancy.parse_states("RAAA")
+
+
+def test_an_explicit_field_beats_the_name(addon, scanner):
+    core_occupancy = importlib.import_module("%s.core.occupancy" % PACKAGE)
+    obj = _FakeObject("wall_RAAA", [], [], _FakeTileSettings(corner_states="BBAA"))
+    assert scanner.corner_states_of(obj, obj.twfc_tile) == core_occupancy.parse_states("BBAA")
+
+
+def test_a_malformed_states_field_is_rejected_by_name(addon, scanner):
+    obj = _FakeObject("tile", [], [], _FakeTileSettings(corner_states="nope"))
+    with pytest.raises(scanner.ScanError, match="tile"):
+        scanner.corner_states_of(obj, obj.twfc_tile)
+
+
+def test_a_collection_declaring_no_states_stays_an_ordinary_tileset(addon, scanner):
+    """Nothing changes for a tileset that never opts in."""
+    builtin = importlib.import_module("%s.core.builtin_tiles" % PACKAGE)
+    verts = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 0.0, 1.0), (0.0, 0.0, 1.0)]
+    objects = [_FakeObject("plain_wall", verts, [[0, 1, 2, 3]])]
+    tileset = scanner.scan_collection(None, objects)
+    assert not builtin.is_occupancy_keyed(tileset)
+
+
+def test_a_hand_modelled_town_solves_from_the_field(addon, scanner, pipeline, defaults):
+    builtin = importlib.import_module("%s.core.builtin_tiles" % PACKAGE)
+    wfc = importlib.import_module("%s.core.wfc" % PACKAGE)
+
+    cfg = _settings_from_defaults(defaults, rings=4, levels=5)
+    tileset = scanner.scan_collection(
+        None,
+        _hand_modelled_collection(addon),
+        ground=builtin.GROUND,
+        sky=builtin.SKY,
+        rim=builtin.RIM,
+    )
+    mesh, _ = pipeline.build_grid(cfg)
+    lattice = pipeline.build_lattice(mesh, cfg)
+    field = pipeline.build_occupancy(lattice, cfg)
+    domains = pipeline.initial_domains(lattice, tileset, cfg, field)
+    assert all(domains), "the field asked for a shape the collection does not have"
+
+    solver = wfc.Solver(lattice, tileset, seed=cfg.town_seed, initial=domains, attempts=1)
+    result = solver.solve()
+    assert len(result) == lattice.num_cells
+    assert solver.attempt_used == 0
+
+
+def test_a_gap_in_the_collection_is_reported_rather_than_hidden(addon, scanner):
+    builtin = importlib.import_module("%s.core.builtin_tiles" % PACKAGE)
+    objects = [o for o in _hand_modelled_collection(addon) if o.name != "tile_RAAA"]
+    tileset = scanner.scan_collection(
+        None, objects, ground=builtin.GROUND, sky=builtin.SKY, rim=builtin.RIM
+    )
+    gaps = builtin.missing_shapes(tileset)
+    assert gaps, "a missing shape went unnoticed"
+    assert "RAAA" in {shape for shape, _ in gaps}
+    assert "still to model" in scanner.describe(tileset)
+
+
 def test_the_addon_module_survives_without_blender():
     """Importing outside Blender must not explode; only register() may."""
     sys.modules.pop("bpy", None)
