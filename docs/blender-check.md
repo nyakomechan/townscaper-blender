@@ -1,0 +1,252 @@
+# Verifying the add-on in Blender — handover
+
+Everything in this repository was written and tested **without Blender ever
+being available**. `core/` is genuinely covered — 870 tests on a bare Python —
+but `adapters/`, the whole `bpy` layer, has only ever run against a stubbed
+`bpy` module in `tests/test_addon.py`. That stub proves the modules import,
+the classes register and unregister, and every property the UI draws exists.
+It proves nothing about whether Blender's real API accepts the calls.
+
+This document is the checklist for closing that gap.
+
+- Branch: `claude/blender-wfc-townscaper-zvnvwn`
+- Design notes and the algorithms: [`../README.md`](../README.md)
+- Shape reference for tileset authoring: [`shapes.svg`](shapes.svg)
+
+Run `python -m pytest tests/ -q` and `ruff check .` first. Both should be
+clean before you start; if they are not, fix that before blaming Blender.
+
+---
+
+## 1. Install
+
+The same tree installs two ways. **Test both** — they use different package
+names (`bl_ext.<repo>.townscaper_wfc` versus the folder name), and an absolute
+intra-package import would work in one and fail in the other.
+
+```bash
+zip -r townscaper_wfc.zip . -x '.git/*' -x '__pycache__/*' -x 'tests/*'
+```
+
+- **Blender 4.2+**: Edit ▸ Preferences ▸ Get Extensions ▸ ▾ ▸ *Install from
+  Disk*. Reads `blender_manifest.toml`.
+- **Blender 4.1 and earlier**: Edit ▸ Preferences ▸ Add-ons ▸ *Install*. Reads
+  `bl_info`, ignores the manifest.
+
+Then sidebar (<kbd>N</kbd>) ▸ **Townscaper WFC**.
+
+**Open the system console before anything else** (Window ▸ Toggle System
+Console on Windows; launch Blender from a terminal on Linux/macOS). Most of
+what can go wrong prints a traceback there and nothing in the UI.
+
+---
+
+## 2. The two failure modes to expect
+
+### Properties that silently do not register
+
+This already happened once. `adapters/props.py` had `from __future__ import
+annotations`, and under PEP 563 every class annotation becomes a *string* — so
+Blender, which reads properties straight out of `__annotations__`, found none
+of the 30 settings. The add-on installed cleanly, registered without error, and
+would have raised on the first `layout.prop`.
+
+It is fixed, with a comment at the top of the file saying why, and two
+regression tests (`test_property_modules_do_not_postpone_annotations` and
+`test_registered_properties_survive_as_objects`). Mentioned because it is the
+*shape* of bug to expect here: **installs fine, panel is empty or throws on
+draw**. If you see that, look at property registration before anything else.
+
+### API calls that moved
+
+The mesh is built through the low-level datablock API in `adapters/build.py`
+rather than `bmesh` or `from_pydata`. Fast, but the most version-sensitive code
+in the add-on. In rough order of how likely I think they are to bite:
+
+| call | file | concern |
+|---|---|---|
+| `mesh.polygons.foreach_set("loop_total", …)` | `build.py:51` | I believe `loop_total` became read-only somewhere in the 4.x series, derived from the next `loop_start`. If it raises, the fix is either to drop that line or to swap the whole block for `mesh.from_pydata(verts, [], faces)` — slower, but correct and a two-line change. **Check this first: it would break Generate Town completely.** |
+| `mesh.polygons.foreach_set("use_smooth", …)` | `build.py:115` | 4.1 moved smooth shading onto attributes. May be a no-op rather than an error, so verify by *looking* at the result with Shade Smooth ticked, not just by the absence of a traceback. |
+| `evaluated_get` / `to_mesh` / `to_mesh_clear` | `build.py:139` | Only used by tileset scanning. If it misbehaves, tile modifiers are the likely trigger. |
+| `nodes.get("Principled BSDF")` | `build.py:80` | Node lookup by English name. Already guarded with `if principled is not None`, so a localised Blender should degrade to flat `diffuse_color` rather than crash — worth confirming that is what happens. |
+| manifest `tags = ["Add Mesh", "Geometry Nodes"]` | `blender_manifest.toml` | Extension tags come from a fixed vocabulary. A rejected tag fails the install with a validation message. |
+
+`bl_info` claims `(2, 93, 0)`. Nobody has tested anything like that far back;
+if you only have a recent Blender, note in your report which version you used
+and treat the floor as unverified rather than raising it silently.
+
+---
+
+## 3. Checklist
+
+Work top to bottom. The numbers are what this repo produces at the shipped
+defaults, computed outside Blender — if Blender disagrees, that is a finding.
+
+### 3.1 Registration
+
+- [ ] Add-on enables with no traceback in the console.
+- [ ] Sidebar tab **Townscaper WFC** appears, with panels **Grid**,
+      **Relaxation** (collapsed, nested under Grid), **Tileset**, **Town**,
+      **Output**.
+- [ ] Every panel draws without error. **Active Tile** only appears with a mesh
+      object selected.
+- [ ] Disable and re-enable the add-on. Nothing left registered, no duplicate
+      panels, no error on the second enable.
+
+### 3.2 Generate Grid
+
+Defaults: method Triangle Pairing, seed 1, rings 8, coastline 0.35, cell size
+1.0, irregularity 0.35, even cells 0.5, plot variety 0.
+
+- [ ] **Generate Grid** produces an object `TWFC Grid`.
+- [ ] It has **745 faces and 793 vertices**.
+- [ ] The report line reads
+      `745 cells, 78% regular, squareness 0.85, area spread 1.9x`.
+- [ ] All faces are quads, none inverted, the outline is a rounded blob rather
+      than a hexagon.
+- [ ] Press it twice. The object is *reused* — same transform, same selection —
+      not duplicated as `TWFC Grid.001`.
+- [ ] Switch Method to **Front Growth**. The `Coastline` slider is replaced by
+      `Spread`, and under Relaxation `Tutte Steps` becomes editable (it is
+      greyed out for Triangle Pairing, which skips that pass).
+- [ ] `Plot Variety` at 0.4 visibly mixes in smaller cells.
+
+### 3.3 Generate Town
+
+Defaults: levels 8, storey height 1.0, town seed 1, density 0.35, mean height
+3.0, variation 1.0, district size 4, windows 0.45, attempts 6.
+
+- [ ] **Generate Town** produces `TWFC Town` with **16773 faces and 13929
+      vertices**, no restarts reported.
+- [ ] Four material slots — TWFC Wall / Roof / Ground / Window — all four in
+      use, assigned per face rather than all on slot 0.
+- [ ] Buildings sit on the ground, roofs cap them, nothing floats.
+- [ ] **Walls run through the middles of grid cells, not along the grid
+      lines.** This is the whole point of the corner-occupancy model; if walls
+      sit on cell edges something is very wrong.
+- [ ] Terrain covers the island continuously, built and unbuilt cells alike.
+- [ ] Change `Town Seed` only. Buildings reroll, the grid does not move.
+- [ ] `Density` 0.1 → sparse, 0.8 → dense and fused. `Mean Height` visibly
+      changes storey counts.
+- [ ] Tick **Run in Background** under Output. The solve runs modally, the
+      status bar shows a percentage, <kbd>Esc</kbd> cancels cleanly with no
+      half-built object left behind.
+- [ ] Tick **Shade Smooth**. Check it actually shades smooth — see the
+      `use_smooth` row above.
+- [ ] Push `Rings` to 16 and `Levels` to 12 and confirm it stays usable rather
+      than appearing to hang.
+
+### 3.4 Mesh quality
+
+Enter edit mode on `TWFC Town`, select all, and use Select ▸ All by Trait ▸
+Non Manifold.
+
+- [ ] The only non-manifold edges are where walls meet the terrain surface —
+      the model is surfaces, not solids, so that junction is expected and
+      documented. Anything else, especially a gap between two cells' walls or
+      roofs, is a real bug: the geometry is designed so those weld exactly, and
+      the test suite asserts it on the assembled arrays.
+- [ ] Normals point outward (overlay ▸ Face Orientation: no red).
+
+### 3.5 Tileset authoring — the part with no coverage at all
+
+Everything above runs on the built-in procedural tileset. This section is the
+user-authored path, which is newer and less exercised.
+
+- [ ] **Add Tile Guide** drops in a wireframe unit cube.
+- [ ] Model one box inside it, put it in a collection, select the collection in
+      the Tileset panel, press **Scan Sockets**. The report gives a tile and
+      module count without error.
+- [ ] Now the corner-state path. Name an object `tile_RAAA` — see
+      [`shapes.svg`](shapes.svg) for what the letters mean — and rescan. The
+      report should say `occupancy mode` and list the shapes still missing.
+- [ ] Fill in the *Corners* field on a tile and confirm it overrides the name.
+- [ ] Model all 22 shapes (the two that draw nothing are supplied
+      automatically) and confirm the report says **all 24 shapes covered**, then
+      generate a town from the collection and check it is driven by the
+      occupancy field — same wall-inside-the-cell behaviour as the built-in set.
+- [ ] **Export JSON** then **Import JSON** and confirm the tileset round-trips.
+
+### 3.6 Solve failures
+
+- [ ] Deliberately break a tileset (delete a shape from a corner-state
+      collection) and confirm the failure is *reported* with a cell reference
+      and a console dump, not a silent hang or a bare exception.
+
+---
+
+## 4. Diagnostics
+
+Blender's Python console, with the add-on enabled:
+
+```python
+import bpy
+cfg = bpy.context.scene.twfc
+
+# If this raises AttributeError, properties did not register -- see 2.1.
+print(cfg.rings, cfg.grid_method, cfg.build_density)
+
+# Drive the operators directly, with the traceback going to the console.
+bpy.ops.twfc.generate_grid()
+bpy.ops.twfc.generate_town()
+
+obj = bpy.data.objects["TWFC Town"]
+print(len(obj.data.vertices), len(obj.data.polygons))
+print([m.name for m in obj.data.materials])
+```
+
+The `core` package needs no Blender, so you can exercise the whole generator
+inside Blender's own interpreter to separate "the algorithm is wrong" from
+"the `bpy` call is wrong":
+
+```python
+import sys
+sys.path.insert(0, "/path/to/townscaper-blender")
+from core import tripair, occupancy, builtin_tiles
+from core.lattice import CellLattice
+from core.relax import square_relax, normalize
+from core.wfc import Solver
+from core.deform import assemble
+
+# share is what the Irregularity slider maps to -- leaving it at the default
+# 1.0 gives a different (and slightly smaller) grid than the add-on's.
+mesh = tripair.generate(rings=8, seed=1, coast=0.35,
+                        share=tripair.share_for_irregularity(0.35))
+square_relax(mesh, iters=150, size_pull=0.5, area_pull=0.6, target_edge=1.0)
+normalize(mesh, 1.0)
+print(mesh.num_faces, mesh.check_all())          # 745, []
+
+lat = CellLattice(mesh, levels=8)
+ts = builtin_tiles.build_tileset(window_share=0.45)
+field = occupancy.generate(lat, seed=1, density=0.35, mean_height=3.0)
+result = Solver(lat, ts, seed=1,
+                initial=builtin_tiles.initial_domains(lat, ts, field)).solve()
+print(assemble(lat, ts, result).num_faces)       # 16773
+```
+
+If those match and the add-on still misbehaves, the fault is in `adapters/`.
+
+Finding the package name, which differs between the two install routes:
+
+```python
+import addon_utils
+print([m.__name__ for m in addon_utils.modules() if "townscaper" in m.__name__.lower()])
+```
+
+---
+
+## 5. Reporting back
+
+For each finding, the useful thing is: **Blender version and OS, which install
+route, exact steps, the full console traceback**, and where the numbers
+diverged from section 3. A screenshot of a wrong-looking town is worth having
+too — several of the checks above are visual and cannot be asserted from
+Python.
+
+If nothing is wrong, say so explicitly and note the Blender version, so the
+next person knows what has actually been covered rather than assuming.
+
+Fixes belong on `claude/blender-wfc-townscaper-zvnvwn`. If a `bpy` call has to
+change, add or adjust a stubbed test in `tests/test_addon.py` alongside it —
+the stub cannot catch API drift, but it can pin down the shape of the call so
+the next change does not quietly undo the fix.

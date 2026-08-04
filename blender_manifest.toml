@@ -13,12 +13,15 @@ blender_version_min = "4.2.0"
 tags = ["Add Mesh", "Geometry Nodes"]
 
 [build]
-# Keep the test suite and scratch output out of the shipped zip.
+# Keep the test suite, the docs and scratch output out of the shipped zip.
+# docs/ is mostly rendered SVG -- a couple of megabytes that only the README
+# ever looks at.
 paths_exclude_pattern = [
   "__pycache__/",
   "/.git/",
   "/.github/",
   "/tests/",
+  "/docs/",
   "/.gitignore",
   "/pyproject.toml",
   "/*.zip",

@@ -36,6 +36,12 @@ The same folder installs both ways. Zip the repository, then:
 
 Then open the 3D view sidebar (<kbd>N</kbd>) and pick the **Townscaper WFC** tab.
 
+> **The `bpy` layer is unverified.** `core/` is covered by 870 tests on a bare
+> Python, but `adapters/` has only ever run against a stubbed `bpy`, never
+> inside Blender. [`docs/blender-check.md`](docs/blender-check.md) is the
+> checklist for closing that gap, with the numbers to expect and the API calls
+> most likely to have moved.
+
 ## Using it
 
 **Grid** builds the base grid. `Method` picks between triangle pairing (the
@@ -502,6 +508,7 @@ adapters/              everything that touches bpy
 tests/                 pytest; excluded from the shipped zip
 tilesets/default.json  the built-in tileset, exported
 docs/shapes_sheet.py   regenerates docs/shapes.svg, the modelling reference
+docs/blender-check.md  what to verify in Blender, and what to expect
 ```
 
 Every internal import is relative and preferences use `__package__`, because
