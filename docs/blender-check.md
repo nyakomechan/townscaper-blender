@@ -116,10 +116,15 @@ Defaults: method Triangle Pairing, seed 1, rings 8, coastline 0.35, cell size
 Defaults: levels 8, storey height 1.0, town seed 1, density 0.35, mean height
 3.0, variation 1.0, district size 4, windows 0.45, attempts 6.
 
-- [ ] **Generate Town** produces `TWFC Town` with **16773 faces and 13929
-      vertices**, no restarts reported.
+- [ ] **Generate Town** produces `TWFC Town` with **13887 faces and 13230
+      vertices**, no restarts reported. Blender's own count must match, not
+      merely come close: `validate()` deleting faces on the way in is a bug
+      that has happened, and it takes the material assignment with it.
 - [ ] Four material slots — TWFC Wall / Roof / Ground / Window — all four in
-      use, assigned per face rather than all on slot 0.
+      use, assigned per face rather than all on slot 0. At the defaults that
+      is **10158 wall, 1942 roof, 839 ground, 948 window**, and a face's
+      material should match what it plainly is: no window glass on a roof
+      slope.
 - [ ] Buildings sit on the ground, roofs cap them, nothing floats.
 - [ ] **Walls run through the middles of grid cells, not along the grid
       lines.** This is the whole point of the corner-occupancy model; if walls
@@ -141,11 +146,21 @@ Defaults: levels 8, storey height 1.0, town seed 1, density 0.35, mean height
 Enter edit mode on `TWFC Town`, select all, and use Select ▸ All by Trait ▸
 Non Manifold.
 
-- [ ] The only non-manifold edges are where walls meet the terrain surface —
-      the model is surfaces, not solids, so that junction is expected and
-      documented. Anything else, especially a gap between two cells' walls or
-      roofs, is a real bug: the geometry is designed so those weld exactly, and
-      the test suite asserts it on the assembled arrays.
+The model is surfaces, not solids, so some of this is expected. What to expect
+at the defaults, measured:
+
+- [ ] **636 edges used once**, and only two kinds: 542 wall edges at the
+      terrain surface (z = 0.08), where a wall meets the ground it stands on,
+      and 94 at z = 0, the open bottom of the coast skirt — one per boundary
+      edge of the base grid. A free edge anywhere else, especially between two
+      cells' walls or roofs, is a real bug: the geometry is designed so those
+      weld exactly, and the test suite asserts it on the assembled arrays.
+- [ ] **15 edges shared by more than two faces**, all of them *vertical* wall
+      edges spanning one storey. That is two buildings meeting corner to
+      corner at a cell centre or edge midpoint, which the occupancy field
+      allows and a surface model cannot represent any other way. A *horizontal*
+      one, or one carrying terrain, is not this: it means coincident faces
+      reached the datablock.
 - [ ] Normals point outward (overlay ▸ Face Orientation: no red).
 
 ### 3.5 Tileset authoring — the part with no coverage at all
@@ -221,7 +236,7 @@ ts = builtin_tiles.build_tileset(window_share=0.45)
 field = occupancy.generate(lat, seed=1, density=0.35, mean_height=3.0)
 result = Solver(lat, ts, seed=1,
                 initial=builtin_tiles.initial_domains(lat, ts, field)).solve()
-print(assemble(lat, ts, result).num_faces)       # 16773
+print(assemble(lat, ts, result).num_faces)       # 13887
 ```
 
 If those match and the add-on still misbehaves, the fault is in `adapters/`.

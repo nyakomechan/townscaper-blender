@@ -185,19 +185,42 @@ def assemble(
         if mesh is None or mesh.is_empty:
             continue
 
-        corners = lattice.corner_positions(cell)
         rotation = module.rotation
-        remap: List[int] = []
-        for u, v, w in mesh.verts:
-            ru, rv = rotate_uv(u, v, rotation)
-            point = trilinear(corners, ru, rv, w)
-            if welder is not None:
-                remap.append(welder.add(point))
-            else:
-                remap.append(len(coords) // 3)
-                coords.extend(point)
+        # The tile is authored as a rotation class, so its own side ``side`` is
+        # the cell's direction ``side + rotation``.  A neighbour there means the
+        # town carries on, and a rim-gated face would be interior.
+        kept = (
+            [
+                index
+                for index, side in enumerate(mesh.rim_sides)
+                if side < 0 or lattice.neighbor(cell, (side + rotation) % 4) is None
+            ]
+            if mesh.rim_sides
+            else range(len(mesh.faces))
+        )
+        if not kept:
+            continue
 
-        for index, face in enumerate(mesh.faces):
+        # Place only the vertices the kept faces actually use.  Mapping the
+        # whole tile would strand the ones a dropped face brought with it --
+        # the skirt's lower ring, which nothing else touches.
+        corners = lattice.corner_positions(cell)
+        remap: Dict[int, int] = {}
+        for index in kept:
+            for i in mesh.faces[index]:
+                if i in remap:
+                    continue
+                u, v, w = mesh.verts[i]
+                ru, rv = rotate_uv(u, v, rotation)
+                point = trilinear(corners, ru, rv, w)
+                if welder is not None:
+                    remap[i] = welder.add(point)
+                else:
+                    remap[i] = len(coords) // 3
+                    coords.extend(point)
+
+        for index in kept:
+            face = mesh.faces[index]
             arrays.loop_starts.append(len(arrays.loop_verts))
             arrays.loop_totals.append(len(face))
             arrays.loop_verts.extend(remap[i] for i in face)
