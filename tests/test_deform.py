@@ -1,3 +1,5 @@
+import collections
+
 import pytest
 
 from core import occupancy
@@ -178,6 +180,77 @@ def _edge_point(side: int, t: float):
     ax, ay = CUBE_CORNERS[side]
     bx, by = CUBE_CORNERS[(side + 1) % 4]
     return (ax + (bx - ax) * t, ay + (by - ay) * t)
+
+
+# -- the terrain skirt, which only the coast needs ---------------------------
+
+
+def _face_keys(arrays):
+    return [tuple(sorted(arrays.face(i))) for i in range(arrays.num_faces)]
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_no_two_faces_are_built_on_top_of_each_other(seed):
+    """Coincident faces are geometry nobody can see and Blender will not keep.
+
+    Its ``validate()`` deletes one of any such pair and leaves the other, so
+    what reaches the viewport is neither what was built nor anything sensible:
+    a one-sided wall buried in the terrain.  The skirt used to be emitted on
+    all four sides of every ground cell, which put one on every interior grid
+    edge, twice.
+    """
+    lat, ts, result = solved(seed=seed, rings=5, levels=4)
+    counts = collections.Counter(_face_keys(assemble(lat, ts, result)))
+    assert [k for k, c in counts.items() if c > 1] == []
+
+
+def test_every_vertex_carries_a_face():
+    """Dropping a face must not strand the vertices it brought with it."""
+    lat, ts, result = solved(rings=5, levels=4)
+    arrays = assemble(lat, ts, result)
+    used = {i for f in range(arrays.num_faces) for i in arrays.face(f)}
+    assert len(used) == arrays.num_vertices
+
+
+def test_the_skirt_survives_exactly_on_the_coast():
+    """One skirt per boundary edge of the grid, and none anywhere inside."""
+    from core.builtin_tiles import GROUND_THICKNESS, MAT_GROUND
+
+    lat, ts, result = solved(rings=5, levels=4)
+    arrays = assemble(lat, ts, result)
+    skirts = 0
+    for index in range(arrays.num_faces):
+        if arrays.materials[index] != MAT_GROUND:
+            continue
+        zs = {round(arrays.vertex(v)[2], 6) for v in arrays.face(index)}
+        if zs == {0.0, round(GROUND_THICKNESS, 6)}:
+            skirts += 1
+    boundary = sum(
+        1
+        for face in range(lat.mesh.num_faces)
+        for d in LATERAL_DIRS
+        if lat.neighbor(lat.cell(face, 0), d) is None
+    )
+    assert skirts == boundary
+    assert skirts > 0
+
+
+def test_a_tile_without_rim_sides_is_drawn_whole():
+    """The hand-authored path: no tags, nothing dropped, wherever it lands."""
+    from core.sockets import AIR_H, AIR_V
+    from core.tileset import Tile, TileMesh, Tileset
+
+    box = TileMesh(
+        verts=((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)),
+        faces=((0, 1, 2, 3),),
+        materials=(0,),
+    )
+    tile = Tile(name="plain", sides=(AIR_H,) * 4, up=AIR_V, down=AIR_V, mesh=box)
+    tileset = Tileset([tile])
+    mesh = quad_grid(3, 3)
+    lat = CellLattice(mesh, levels=1)
+    arrays = assemble(lat, tileset, [0] * lat.num_cells)
+    assert arrays.num_faces == lat.num_cells
 
 
 def test_materials_are_one_per_face():

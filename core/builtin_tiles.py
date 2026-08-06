@@ -100,12 +100,13 @@ MIDPOINTS = tuple(midpoint(d) for d in range(4))
 
 
 class _MeshBuilder:
-    __slots__ = ("verts", "faces", "materials", "_index")
+    __slots__ = ("verts", "faces", "materials", "rim_sides", "_index")
 
     def __init__(self) -> None:
         self.verts: List[Tuple[float, float, float]] = []
         self.faces: List[Tuple[int, ...]] = []
         self.materials: List[int] = []
+        self.rim_sides: List[int] = []
         self._index: Dict[Tuple[int, int, int], int] = {}
 
     def vertex(self, x: float, y: float, z: float) -> int:
@@ -119,18 +120,25 @@ class _MeshBuilder:
             self.verts.append((x, y, z))
         return found
 
-    def face(self, points: Sequence[Tuple[float, float, float]], material: int) -> None:
+    def face(
+        self,
+        points: Sequence[Tuple[float, float, float]],
+        material: int,
+        rim_side: int = -1,
+    ) -> None:
         indices = tuple(self.vertex(*p) for p in points)
         if len(set(indices)) < 3:
             return  # degenerate; skip rather than emit a sliver
         self.faces.append(indices)
         self.materials.append(material)
+        self.rim_sides.append(rim_side)
 
     def build(self) -> TileMesh:
         return TileMesh(
             verts=tuple(self.verts),
             faces=tuple(self.faces),
             materials=tuple(self.materials),
+            rim_sides=tuple(self.rim_sides) if any(s >= 0 for s in self.rim_sides) else (),
         )
 
 
@@ -253,13 +261,20 @@ def cell_mesh(states: Sequence[int], ground: bool = False, window: bool = False)
 
     if ground:
         # Terrain covers the whole cell, built or not, so the island reads as
-        # one surface.  Skirts on all four sides mean the rim looks solid; the
-        # interior ones are back to back with a neighbour's and never seen.
+        # one surface.  A skirt gives the coast its thickness, so each side
+        # carries one -- but tagged with the side it belongs to, because a
+        # skirt on an *interior* edge is a wall buried in the slab, back to
+        # back with the neighbouring cell's own.  The assembler drops those;
+        # see TileMesh.rim_sides.
         mb.face([(x, y, floor) for x, y in CORNERS], MAT_GROUND)
         for d in range(4):
             ax, ay = CORNERS[d]
             bx, by = CORNERS[(d + 1) % 4]
-            mb.face(((ax, ay, 0.0), (bx, by, 0.0), (bx, by, floor), (ax, ay, floor)), MAT_GROUND)
+            mb.face(
+                ((ax, ay, 0.0), (bx, by, 0.0), (bx, by, floor), (ax, ay, floor)),
+                MAT_GROUND,
+                rim_side=d,
+            )
 
     for d in range(4):
         here = states[d]

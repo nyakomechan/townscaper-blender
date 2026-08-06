@@ -11,9 +11,9 @@ them.
 
 from __future__ import annotations
 
-from . import ops_grid, ops_solve, ops_tileset, props, ui
+from . import ops_grid, ops_paint, ops_solve, ops_tileset, props, ui
 
-MODULES = (props, ops_grid, ops_solve, ops_tileset, ui)
+MODULES = (props, ops_grid, ops_paint, ops_solve, ops_tileset, ui)
 
 
 def register() -> None:

@@ -42,15 +42,26 @@ class TileMesh:
 
     The mesh builder maps this onto each irregular quad prism, so anything
     outside the cube will poke through its neighbours.
+
+    ``rim_sides`` marks faces that only exist where the town does not carry on:
+    entry ``k`` is the local side that gates face ``k``, or ``-1`` for a face
+    that is always drawn.  The terrain skirt is the one thing that needs it --
+    it gives the island its thickness at the coast, and inside the island it
+    would be a wall buried in the slab, back to back with the neighbouring
+    cell's.  A tile that leaves this empty is drawn whole, which is every
+    hand-authored tile and every tile loaded from an older JSON.
     """
 
     verts: Tuple[Tuple[float, float, float], ...] = ()
     faces: Tuple[Tuple[int, ...], ...] = ()
     materials: Tuple[int, ...] = ()
+    rim_sides: Tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if self.materials and len(self.materials) != len(self.faces):
             raise ValueError("materials must be one per face")
+        if self.rim_sides and len(self.rim_sides) != len(self.faces):
+            raise ValueError("rim_sides must be one per face")
 
     @property
     def is_empty(self) -> bool:
@@ -339,6 +350,8 @@ def tile_to_dict(tile: Tile) -> dict:
             "faces": [list(f) for f in tile.mesh.faces],
             "materials": list(tile.mesh.materials),
         }
+        if any(side >= 0 for side in tile.mesh.rim_sides):
+            out["mesh"]["rim_sides"] = list(tile.mesh.rim_sides)
     return out
 
 
@@ -353,6 +366,7 @@ def tile_from_dict(data: dict) -> Tile:
             verts=tuple(tuple(v) for v in raw_mesh.get("verts", ())),
             faces=tuple(tuple(f) for f in raw_mesh.get("faces", ())),
             materials=tuple(raw_mesh.get("materials", ())),
+            rim_sides=tuple(raw_mesh.get("rim_sides", ())),
         )
     return Tile(
         name=data.get("name", "tile"),

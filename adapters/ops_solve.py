@@ -20,7 +20,7 @@ from ..core import builtin_tiles
 from ..core.deform import assemble
 from ..core.frontgrow import GrowthError
 from ..core.wfc import SolveFailure, Solver
-from . import build, pipeline, socket_scan
+from . import build, occupancy_store, ops_paint, pipeline, socket_scan
 from .props import settings
 
 
@@ -55,14 +55,24 @@ def _prepare(context, cfg):
     # which the built-in one always does and a scanned collection does when its
     # objects are named or tagged for it.  A collection that declares none is an
     # ordinary WFC tileset with its own vocabulary, and is left to the solver.
-    field = (
-        pipeline.build_occupancy(lattice, cfg)
-        if builtin_tiles.is_occupancy_keyed(tileset)
-        else None
-    )
+    #
+    # The grid is regrown from the settings on every solve, so a field somebody
+    # painted onto the grid object is only meaningful while those settings are
+    # unchanged.  ``painted_heights`` raises rather than guess when they are
+    # not, and the callers below turn that into an operator error.
+    field = None
+    painted = None
+    if builtin_tiles.is_occupancy_keyed(tileset):
+        painted = occupancy_store.painted_heights(cfg)
+        field = pipeline.build_occupancy(lattice, cfg, painted)
     domains = pipeline.initial_domains(lattice, tileset, cfg, field)
     if field is not None:
-        stats = dict(stats, **field.stats())
+        stats = dict(
+            stats,
+            painted=occupancy_store.count_painted(painted),
+            painted_only=bool(getattr(cfg, "painted_only", False)),
+            **field.stats(),
+        )
     solver = Solver(
         lattice,
         tileset,
@@ -75,12 +85,22 @@ def _prepare(context, cfg):
 
 def _finish(context, cfg, solver, lattice, tileset, materials, stats) -> str:
     arrays = assemble(lattice, tileset, solver.result)
-    datablock = build.build_mesh(cfg.town_name, arrays)
-    build.apply_materials(datablock, arrays, materials)
+    datablock = build.build_mesh(cfg.town_name, arrays, materials)
     obj = build.replace_object(context, cfg.town_name, datablock, cfg.shade_smooth)
     build.select_only(context, obj)
+    # The painted massing and the town it produced occupy the same space, so
+    # only one of them can usefully be on screen.  Painting again brings it back.
+    ops_paint.hide_preview(context)
 
     report = "%s; town %d faces" % (pipeline.describe_grid(stats), arrays.num_faces)
+    if stats.get("painted_only"):
+        # A bare town is a legitimate thing to ask for, but it looks exactly
+        # like a bug, so the report says which one this is.
+        report += ", from %d painted vertices only" % stats.get("painted", 0)
+        if not stats.get("painted"):
+            report += " -- nothing is painted"
+    elif stats.get("painted"):
+        report += ", %d painted" % stats["painted"]
     if solver.attempt_used:
         report += " (after %d restarts)" % solver.attempt_used
     cfg.last_report = report

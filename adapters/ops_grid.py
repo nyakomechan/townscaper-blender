@@ -18,7 +18,7 @@ from bpy.types import Operator
 from ..core.deform import grid_mesh_arrays
 from ..core.frontgrow import GrowthError
 from ..core.lattice import CellLattice
-from . import build, pipeline
+from . import build, occupancy_store, ops_paint, pipeline
 from .props import settings
 
 
@@ -42,12 +42,30 @@ class TWFC_OT_generate_grid(Operator):
 
         lattice = CellLattice(mesh, levels=1, level_height=cfg.level_height)
         arrays = grid_mesh_arrays(lattice)
+
+        # Read any painted field off the outgoing grid *first*: replace_object
+        # frees the datablock it lives on.  Same settings means an identical
+        # grid, so the field still describes it vertex for vertex; different
+        # settings and it is meaningless and goes.
+        previous = occupancy_store.grid_object(cfg)
+        carry = (
+            occupancy_store.read_heights(previous.data)
+            if previous is not None and not occupancy_store.is_stale(previous, cfg)
+            else None
+        )
+
         datablock = build.build_mesh(cfg.grid_name, arrays)
+        occupancy_store.init_grid(datablock, mesh, carry)
         obj = build.replace_object(context, cfg.grid_name, datablock)
+        obj[occupancy_store.GRID_KEY] = occupancy_store.grid_key(cfg)
         build.select_only(context, obj)
+        ops_paint.refresh_preview(context, cfg)
         wm.progress_end()
 
         report = pipeline.describe_grid(stats)
+        kept = occupancy_store.count_painted(carry)
+        if kept:
+            report += ", %d painted kept" % kept
         cfg.last_report = report
         if stats["inverted"]:
             # Should be impossible: Tutte guarantees a fold-free embedding and

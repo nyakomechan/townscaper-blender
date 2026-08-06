@@ -121,7 +121,10 @@ def test_register_and_unregister_round_trip(addon):
 
 
 def test_every_adapter_module_loads(addon):
-    for name in ("props", "build", "pipeline", "ops_grid", "ops_solve", "ops_tileset", "ui", "socket_scan"):
+    for name in (
+        "props", "build", "pipeline", "ops_grid", "ops_paint", "ops_solve",
+        "ops_tileset", "ui", "socket_scan", "occupancy_store",
+    ):
         importlib.import_module("%s.adapters.%s" % (PACKAGE, name))
 
 
@@ -129,7 +132,7 @@ def test_operators_have_unique_idnames(addon):
     from importlib import import_module
 
     seen = set()
-    for name in ("ops_grid", "ops_solve", "ops_tileset"):
+    for name in ("ops_grid", "ops_paint", "ops_solve", "ops_tileset"):
         module = import_module("%s.adapters.%s" % (PACKAGE, name))
         for cls in module.CLASSES:
             assert cls.bl_idname.startswith("twfc.")
@@ -356,6 +359,139 @@ def test_legacy_bl_info_is_present_for_old_blender():
             assert info["blender"] < (4, 2, 0)
             return
     pytest.fail("bl_info not found")
+
+
+# -- shading, which moved house in 4.1 --------------------------------------
+
+
+class _FakePolygons(list):
+    def __init__(self, count):
+        super().__init__(range(count))
+        self.foreach_set_calls = []
+
+    def foreach_set(self, name, values):
+        self.foreach_set_calls.append((name, list(values)))
+
+
+class _ModernMesh:
+    """4.1 and later: shading is a ``sharp_face`` attribute behind these two."""
+
+    def __init__(self, faces=4):
+        self.polygons = _FakePolygons(faces)
+        self.shaded = []
+        self.updated = 0
+
+    def shade_smooth(self):
+        self.shaded.append("smooth")
+
+    def shade_flat(self):
+        self.shaded.append("flat")
+
+    def update(self):
+        self.updated += 1
+
+
+class _LegacyMesh:
+    """4.0 and earlier, where ``use_smooth`` really is the storage."""
+
+    def __init__(self, faces=4):
+        self.polygons = _FakePolygons(faces)
+        self.updated = 0
+
+    def update(self):
+        self.updated += 1
+
+
+@pytest.fixture
+def builder(addon):
+    return importlib.import_module("%s.adapters.build" % PACKAGE)
+
+
+# -- materials, which must be assigned before validate() --------------------
+
+
+class _FakeMaterialMesh:
+    """Just enough mesh to watch ``apply_materials`` write material indices."""
+
+    def __init__(self, faces):
+        self.polygons = _FakePolygons(faces)
+        self.materials = []
+
+
+class _FakeArrays:
+    def __init__(self, materials):
+        self.materials = list(materials)
+        self.num_faces = len(self.materials)
+
+
+def _assigned(mesh):
+    """The material indices written, as plain ints -- numpy may be in the way."""
+    (name, values), = mesh.polygons.foreach_set_calls
+    assert name == "material_index"
+    return [int(v) for v in values]
+
+
+def test_materials_land_on_the_faces_they_belong_to(builder):
+    mesh = _FakeMaterialMesh(4)
+    builder.apply_materials(mesh, _FakeArrays([0, 3, 1, 2]), ["w", "r", "g", "n"])
+    assert mesh.materials == ["w", "r", "g", "n"]
+    assert _assigned(mesh) == [0, 3, 1, 2]
+
+
+def test_assigning_materials_after_validate_is_refused(builder):
+    """The bug this guard exists for.
+
+    ``validate()`` drops faces from the middle of the array, so afterwards
+    face *i* of the mesh is not face *i* of the arrays -- and ``foreach_set``
+    accepts the over-long sequence without complaint, quietly shifting every
+    material past the first removal onto the wrong face.
+    """
+    mesh = _FakeMaterialMesh(2)  # validate() took one away
+    with pytest.raises(ValueError, match="before validate"):
+        builder.apply_materials(mesh, _FakeArrays([0, 1, 2]), ["w", "r", "g"])
+    assert mesh.polygons.foreach_set_calls == []
+
+
+def test_material_indices_are_clamped_to_the_slots_that_exist(builder):
+    mesh = _FakeMaterialMesh(3)
+    builder.apply_materials(mesh, _FakeArrays([-1, 0, 9]), ["w", "r"])
+    assert _assigned(mesh) == [0, 0, 1]
+
+
+def test_no_materials_leaves_the_mesh_alone(builder):
+    mesh = _FakeMaterialMesh(3)
+    builder.apply_materials(mesh, _FakeArrays([0, 1, 0]), [])
+    assert mesh.materials == []
+    assert mesh.polygons.foreach_set_calls == []
+
+
+@pytest.mark.parametrize("smooth,wanted", [(True, "smooth"), (False, "flat")])
+def test_shading_is_written_out_in_both_positions(builder, smooth, wanted):
+    """Neither position of the checkbox may be left to the default.
+
+    A mesh built from scratch has no ``sharp_face`` attribute, and an absent
+    one reads as *smooth* -- so flat has to be asked for as deliberately as
+    smooth.  Leaving it out shipped fully smoothed towns.
+    """
+    mesh = _ModernMesh()
+    builder.set_shading(mesh, smooth)
+    assert mesh.shaded == [wanted]
+    assert mesh.polygons.foreach_set_calls == [], "use_smooth is a no-op from 4.1 on"
+
+
+@pytest.mark.parametrize("smooth", [True, False])
+def test_shading_falls_back_to_use_smooth_before_4_1(builder, smooth):
+    mesh = _LegacyMesh()
+    builder.set_shading(mesh, smooth)
+    assert mesh.polygons.foreach_set_calls == [("use_smooth", [smooth] * 4)]
+    assert mesh.updated == 1
+
+
+def test_shading_leaves_an_empty_mesh_alone(builder):
+    mesh = _ModernMesh(faces=0)
+    builder.set_shading(mesh, True)
+    assert mesh.shaded == []
+    assert mesh.updated == 0
 
 
 # -- the pipeline, driven by the settings the UI actually declares ----------
@@ -659,6 +795,212 @@ def test_a_gap_in_the_collection_is_reported_rather_than_hidden(addon, scanner):
     assert gaps, "a missing shape went unnoticed"
     assert "RAAA" in {shape for shape, _ in gaps}
     assert "still to model" in scanner.describe(tileset)
+
+
+# -- the hand-edited occupancy field ----------------------------------------
+
+
+@pytest.fixture
+def store(addon):
+    return importlib.import_module("%s.adapters.occupancy_store" % PACKAGE)
+
+
+def _paint_lattice(levels=6):
+    from core.halfedge import quad_grid
+    from core.lattice import CellLattice
+
+    return CellLattice(quad_grid(6, 6), levels=levels)
+
+
+def _moved(value):
+    return value + 1 if isinstance(value, int) else value + 0.1
+
+
+#: Everything ``pipeline.build_grid`` reads whichever method is selected.
+GRID_SETTINGS = (
+    "grid_method", "seed", "rings", "edge", "irregularity",
+    "uniformity", "plot_variety", "relax_square",
+)
+
+
+def test_the_grid_key_answers_to_every_setting_the_grid_is_built_from(store, defaults):
+    """A key that missed one would hand a stale field to the solver in silence."""
+    key = store.grid_key(_settings_from_defaults(defaults))
+    for name in GRID_SETTINGS:
+        value = getattr(_settings_from_defaults(defaults), name)
+        moved = "FRONT" if name == "grid_method" else _moved(value)
+        assert store.grid_key(_settings_from_defaults(defaults, **{name: moved})) != key, name
+
+
+def test_the_grid_key_ignores_settings_that_move_no_vertex(store, defaults):
+    """Storeys and density change the town, not the grid.  Invalidating paint
+    over them would make the feature unusable."""
+    key = store.grid_key(_settings_from_defaults(defaults))
+    for name in ("levels", "level_height", "town_seed", "build_density", "window_share"):
+        value = _moved(getattr(_settings_from_defaults(defaults), name))
+        assert store.grid_key(_settings_from_defaults(defaults, **{name: value})) == key, name
+
+
+def test_the_grid_key_ignores_the_other_methods_settings(store, defaults):
+    """Spread does nothing under Triangle Pairing, and Coastline nothing under
+    Front Growth -- so neither may cost anyone their paint."""
+    for method, mine, theirs in (
+        ("TRIPAIR", "coast", "density_shape"),
+        ("FRONT", "density_shape", "coast"),
+    ):
+        base = store.grid_key(_settings_from_defaults(defaults, grid_method=method))
+        same = _settings_from_defaults(defaults, grid_method=method, **{theirs: 1.9})
+        different = _settings_from_defaults(defaults, grid_method=method, **{mine: 0.9})
+        assert store.grid_key(same) == base, theirs
+        assert store.grid_key(different) != base, mine
+
+
+def test_painting_writes_the_height_it_is_given(store):
+    heights = [store.AUTO] * 4
+    assert store.apply(heights, None, [1, 2], "SET", 5, 8) == 2
+    assert heights == [store.AUTO, 5, 5, store.AUTO]
+
+
+def test_painting_leaves_the_shoreline_alone(store):
+    """Occupancy clamps it to 0 regardless, so writing it would only make the
+    attribute disagree with the town it produces."""
+    heights = [store.AUTO] * 3
+    assert store.apply(heights, [True, False, True], [0, 1, 2], "SET", 4, 8) == 2
+    assert heights[1] == store.AUTO
+
+
+def test_raising_takes_an_auto_vertex_out_of_auto_at_one_storey(store):
+    heights = [store.AUTO]
+    store.apply(heights, None, [0], "ADD", 7, 8)
+    assert heights == [1]
+
+
+def test_lowering_stops_at_the_ground_rather_than_at_auto(store):
+    heights = [1]
+    store.apply(heights, None, [0], "SUB", 0, 8)
+    assert heights == [0]
+    assert store.apply(heights, None, [0], "SUB", 0, 8) == 0
+
+
+def test_painting_clamps_to_the_storey_ceiling(store):
+    heights = [0]
+    store.apply(heights, None, [0], "SET", 99, 8)
+    assert heights == [8]
+
+
+def test_auto_is_the_only_way_back_to_the_generator(store):
+    """Empty and Auto have to stay distinct, which is the whole point of the
+    sentinel: one says "nothing here", the other says "you decide"."""
+    heights = [4]
+    store.apply(heights, None, [0], "CLEAR", 0, 8)
+    assert heights == [0]
+    assert store.count_painted(heights) == 1
+    store.apply(heights, None, [0], "AUTO", 0, 8)
+    assert heights == [store.AUTO]
+    assert store.count_painted(heights) == 0
+
+
+def test_apply_counts_only_the_vertices_it_moved(store):
+    heights = [3, 3]
+    assert store.apply(heights, None, [0, 1], "SET", 3, 8) == 0
+
+
+def test_apply_ignores_vertices_that_are_not_on_this_grid(store):
+    heights = [store.AUTO]
+    assert store.apply(heights, None, [-1, 5], "SET", 2, 8) == 0
+
+
+def test_an_unpainted_grid_generates_exactly_what_it_always_did(pipeline, defaults):
+    """The sentinel has to be inert, or every scene saved before painting
+    existed would come back a different town."""
+    lat = _paint_lattice()
+    cfg = _settings_from_defaults(defaults)
+    plain = pipeline.build_occupancy(lat, cfg)
+    auto = pipeline.build_occupancy(lat, cfg, [-1] * lat.mesh.num_vertices)
+    assert auto.height == plain.height
+
+
+def test_paint_overrides_only_the_vertices_it_names(pipeline, defaults):
+    lat = _paint_lattice()
+    cfg = _settings_from_defaults(defaults)
+    plain = pipeline.build_occupancy(lat, cfg)
+    target = lat.mesh.interior_vertices()[0]
+    painted = [-1] * lat.mesh.num_vertices
+    painted[target] = 5
+
+    field = pipeline.build_occupancy(lat, cfg, painted)
+    assert field.height[target] == 5
+    assert [h for v, h in enumerate(field.height) if v != target] == [
+        h for v, h in enumerate(plain.height) if v != target
+    ]
+
+
+def test_paint_cannot_fill_the_shoreline(pipeline, defaults):
+    lat = _paint_lattice()
+    shore = lat.mesh.boundary_vertices()[0]
+    painted = [-1] * lat.mesh.num_vertices
+    painted[shore] = 4
+    field = pipeline.build_occupancy(lat, _settings_from_defaults(defaults), painted)
+    assert field.height[shore] == 0
+
+
+def test_paint_is_clamped_to_the_storey_count(pipeline, defaults):
+    """Lowering Levels must not invalidate paint, so the attribute keeps the
+    taller value and the clamp happens here."""
+    lat = _paint_lattice(levels=3)
+    target = lat.mesh.interior_vertices()[0]
+    painted = [-1] * lat.mesh.num_vertices
+    painted[target] = 9
+    field = pipeline.build_occupancy(lat, _settings_from_defaults(defaults, levels=3), painted)
+    assert field.height[target] == 3
+
+
+def test_the_overlay_refuses_a_field_of_the_wrong_size(pipeline, defaults):
+    """The fingerprint should have caught this already; it is the second net."""
+    lat = _paint_lattice()
+    with pytest.raises(ValueError, match="vertices"):
+        pipeline.build_occupancy(lat, _settings_from_defaults(defaults), [-1] * 3)
+
+
+def test_painted_only_leaves_the_generator_out_entirely(pipeline, defaults):
+    lat = _paint_lattice()
+    target = lat.mesh.interior_vertices()[0]
+    painted = [-1] * lat.mesh.num_vertices
+    painted[target] = 4
+
+    field = pipeline.build_occupancy(
+        lat, _settings_from_defaults(defaults, painted_only=True), painted
+    )
+    assert field.solid_vertices() == [target]
+    assert field.height[target] == 4
+
+
+def test_painted_only_with_nothing_painted_gives_a_bare_town(pipeline, defaults):
+    """A legitimate thing to ask for, and the operator's report says so rather
+    than letting it read as a failed solve."""
+    lat = _paint_lattice()
+    cfg = _settings_from_defaults(defaults, painted_only=True)
+    assert pipeline.build_occupancy(lat, cfg).solid_vertices() == []
+
+
+def test_painted_only_ignores_the_settings_it_greys_out(pipeline, defaults):
+    lat = _paint_lattice()
+    fields = [
+        pipeline.build_occupancy(
+            lat,
+            _settings_from_defaults(
+                defaults, painted_only=True, build_density=density, mean_height=height
+            ),
+        ).height
+        for density, height in ((0.9, 8.0), (0.1, 1.0))
+    ]
+    assert fields[0] == fields[1]
+
+
+def test_a_scene_saved_before_painted_only_existed_still_generates(pipeline, defaults):
+    cfg = _settings_from_defaults(defaults)
+    del cfg.painted_only
+    assert pipeline.build_occupancy(_paint_lattice(), cfg).solid_vertices()
 
 
 def test_the_addon_module_survives_without_blender():

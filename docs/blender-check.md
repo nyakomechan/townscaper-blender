@@ -66,7 +66,9 @@ in the add-on. In rough order of how likely I think they are to bite:
 | call | file | concern |
 |---|---|---|
 | `mesh.polygons.foreach_set("loop_total", …)` | `build.py:51` | I believe `loop_total` became read-only somewhere in the 4.x series, derived from the next `loop_start`. If it raises, the fix is either to drop that line or to swap the whole block for `mesh.from_pydata(verts, [], faces)` — slower, but correct and a two-line change. **Check this first: it would break Generate Town completely.** |
-| `mesh.polygons.foreach_set("use_smooth", …)` | `build.py:115` | 4.1 moved smooth shading onto attributes. May be a no-op rather than an error, so verify by *looking* at the result with Shade Smooth ticked, not just by the absence of a traceback. |
+| ~~`mesh.polygons.foreach_set("use_smooth", …)`~~ | `build.py` | **Confirmed and fixed.** It was a silent no-op from 4.1 on, exactly as suspected, and the default was the wrong way round on top of that: 4.1 moved shading into a `sharp_face` attribute, a freshly built mesh has none, and an absent one reads as *smooth* — so every town came out fully smoothed and the checkbox did nothing in either position. `build.set_shading` now calls `Mesh.shade_smooth()` / `Mesh.shade_flat()` on 4.1 and later and falls back to `use_smooth` before that. |
+| ~~`bm.verts.layers.bool`~~ | `ops_paint.py` | **Confirmed and fixed.** The accessor does not exist on 4.2 — `AttributeError: 'BMLayerAccessVert' object has no attribute 'bool'` — though `layers.int` is there on both. The shoreline is now read from the topology instead (a vertex touching an edge with fewer than two faces), which every version can answer and which cannot go stale against the attribute. |
+| `mesh.attributes.new(name, "INT", "POINT")` | `occupancy_store.py` | The painted field's storage. Verified on 4.2 and 4.5, in both object and edit mode. |
 | `evaluated_get` / `to_mesh` / `to_mesh_clear` | `build.py:139` | Only used by tileset scanning. If it misbehaves, tile modifiers are the likely trigger. |
 | `nodes.get("Principled BSDF")` | `build.py:80` | Node lookup by English name. Already guarded with `if principled is not None`, so a localised Blender should degrade to flat `diffuse_color` rather than crash — worth confirming that is what happens. |
 | manifest `tags = ["Add Mesh", "Geometry Nodes"]` | `blender_manifest.toml` | Extension tags come from a fixed vocabulary. A rejected tag fails the install with a validation message. |
@@ -116,10 +118,15 @@ Defaults: method Triangle Pairing, seed 1, rings 8, coastline 0.35, cell size
 Defaults: levels 8, storey height 1.0, town seed 1, density 0.35, mean height
 3.0, variation 1.0, district size 4, windows 0.45, attempts 6.
 
-- [ ] **Generate Town** produces `TWFC Town` with **16773 faces and 13929
-      vertices**, no restarts reported.
+- [ ] **Generate Town** produces `TWFC Town` with **13887 faces and 13230
+      vertices**, no restarts reported. Blender's own count must match, not
+      merely come close: `validate()` deleting faces on the way in is a bug
+      that has happened, and it takes the material assignment with it.
 - [ ] Four material slots — TWFC Wall / Roof / Ground / Window — all four in
-      use, assigned per face rather than all on slot 0.
+      use, assigned per face rather than all on slot 0. At the defaults that
+      is **10158 wall, 1942 roof, 839 ground, 948 window**, and a face's
+      material should match what it plainly is: no window glass on a roof
+      slope.
 - [ ] Buildings sit on the ground, roofs cap them, nothing floats.
 - [ ] **Walls run through the middles of grid cells, not along the grid
       lines.** This is the whole point of the corner-occupancy model; if walls
@@ -141,11 +148,21 @@ Defaults: levels 8, storey height 1.0, town seed 1, density 0.35, mean height
 Enter edit mode on `TWFC Town`, select all, and use Select ▸ All by Trait ▸
 Non Manifold.
 
-- [ ] The only non-manifold edges are where walls meet the terrain surface —
-      the model is surfaces, not solids, so that junction is expected and
-      documented. Anything else, especially a gap between two cells' walls or
-      roofs, is a real bug: the geometry is designed so those weld exactly, and
-      the test suite asserts it on the assembled arrays.
+The model is surfaces, not solids, so some of this is expected. What to expect
+at the defaults, measured:
+
+- [ ] **636 edges used once**, and only two kinds: 542 wall edges at the
+      terrain surface (z = 0.08), where a wall meets the ground it stands on,
+      and 94 at z = 0, the open bottom of the coast skirt — one per boundary
+      edge of the base grid. A free edge anywhere else, especially between two
+      cells' walls or roofs, is a real bug: the geometry is designed so those
+      weld exactly, and the test suite asserts it on the assembled arrays.
+- [ ] **15 edges shared by more than two faces**, all of them *vertical* wall
+      edges spanning one storey. That is two buildings meeting corner to
+      corner at a cell centre or edge midpoint, which the occupancy field
+      allows and a surface model cannot represent any other way. A *horizontal*
+      one, or one carrying terrain, is not this: it means coincident faces
+      reached the datablock.
 - [ ] Normals point outward (overlay ▸ Face Orientation: no red).
 
 ### 3.5 Tileset authoring — the part with no coverage at all
@@ -172,6 +189,47 @@ user-authored path, which is newer and less exercised.
 - [ ] Deliberately break a tileset (delete a shape from a corner-state
       collection) and confirm the failure is *reported* with a cell reference
       and a console dump, not a silent hang or a bare exception.
+
+### 3.7 Manual editing
+
+Covered end to end by two scripts, both passing on 4.2.12 and 4.5.4: 46
+headless checks for the field, the preview, staleness and Painted Only, and 9
+in a real window for the brush's ray-to-vertex picking. What is left for a
+human is the
+part no script can reach, because Blender's Python API cannot synthesise mouse
+events — **the modal brush's event handling has never been driven by an actual
+mouse.**
+
+- [ ] **Paint**, then drag. Each vertex should take the brush height once per
+      stroke, so dragging back over your own line does not stack storeys.
+- [ ] During a stroke: <kbd>Ctrl</kbd> empties, <kbd>Shift</kbd> returns to
+      Auto, and the modifier is read at the *press*, so letting go halfway does
+      not change what the stroke is doing.
+- [ ] Orbit, pan and zoom while the brush is running. The wheel must still
+      zoom; only <kbd>Ctrl</kbd>-wheel should change the height.
+- [ ] <kbd>Esc</kbd> and right-click both stop it, and the cursor goes back to
+      normal. If the cursor stays a brush, `cursor_modal_restore` was missed on
+      some path.
+- [ ] Undo after several strokes: one step per stroke, and none for a stroke
+      that changed nothing.
+- [ ] **Edit the Grid**, box-select a handful of vertices, press **Set**. The
+      massing preview should appear in the same click, as the diamond footprint
+      around each vertex rather than a block on each cell.
+- [ ] **Raise** and **Lower** on a selection that mixes painted and Auto
+      vertices. Auto counts as zero, so Raise takes an untouched vertex to one
+      storey — deliberate, but confirm it reads that way in use.
+- [ ] Paint, **Generate Town**, and confirm the town matches the preview's
+      silhouette and the preview gets out of the way.
+- [ ] Tick **Painted Only** and confirm the four settings below it grey out
+      rather than disappear — the panel must not change height, or nothing
+      says *what* the checkbox switched off.
+
+The two hazards are both about the field outliving the grid it describes:
+
+- [ ] Paint, change **Rings**, press **Generate Town**. It must stop with the
+      grid-settings error, not build a town with buildings in the wrong places.
+- [ ] Paint, press **Generate Grid** again *without* changing anything. The
+      report should end `, N painted kept`.
 
 ---
 
@@ -221,7 +279,7 @@ ts = builtin_tiles.build_tileset(window_share=0.45)
 field = occupancy.generate(lat, seed=1, density=0.35, mean_height=3.0)
 result = Solver(lat, ts, seed=1,
                 initial=builtin_tiles.initial_domains(lat, ts, field)).solve()
-print(assemble(lat, ts, result).num_faces)       # 16773
+print(assemble(lat, ts, result).num_faces)       # 13887
 ```
 
 If those match and the add-on still misbehaves, the fault is in `adapters/`.
