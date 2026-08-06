@@ -1,4 +1,4 @@
-"""Plan-view contact sheet of the 24 shapes a tileset author has to model.
+"""Plan-view contact sheet of the 70 shapes a tileset author has to model.
 
 Run it to regenerate ``docs/shapes.svg``::
 
@@ -13,6 +13,8 @@ from core.occupancy import (  # noqa: E402
     CORNER_AIR,
     CORNER_BODY,
     CORNER_ROOF,
+    CORNER_UNDER,
+    SOLID_STATES,
     STATE_LETTERS,
     format_states,
     pack_key,
@@ -21,7 +23,12 @@ from core.occupancy import (  # noqa: E402
 )
 
 L = STATE_LETTERS
-FILL = {CORNER_AIR: "#f4f1ea", CORNER_ROOF: "#e0b878", CORNER_BODY: "#93765a"}
+FILL = {
+    CORNER_AIR: "#f4f1ea",
+    CORNER_ROOF: "#e0b878",
+    CORNER_BODY: "#93765a",
+    CORNER_UNDER: "#c3ccd4",
+}
 
 C = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
 M = tuple(((C[d][0] + C[(d + 1) % 4][0]) / 2, (C[d][1] + C[(d + 1) % 4][1]) / 2) for d in range(4))
@@ -29,7 +36,7 @@ X = (0.5, 0.5)
 
 
 def classes():
-    """The 24 shapes, each with how many of the 81 orientations it covers."""
+    """The 70 shapes, each with how many of the 256 orientations it covers."""
     return [
         (states, len({pack_key(rotate_states(states, r)) for r in range(4)}))
         for states in rotation_classes()
@@ -41,7 +48,7 @@ def segments(s):
     out = []
     for d in range(4):
         a, b = s[d], s[(d + 1) % 4]
-        sa, sb = a != CORNER_AIR, b != CORNER_AIR
+        sa, sb = a in SOLID_STATES, b in SOLID_STATES
         if sa != sb:
             solid = a if sa else b
             out.append(("ridge" if solid == CORNER_BODY else "eave", d))
@@ -50,7 +57,7 @@ def segments(s):
     return out
 
 
-COLS, S, PAD, TOP, GAP = 6, 96, 26, 34, 46
+COLS, S, PAD, TOP, GAP = 8, 96, 26, 34, 46
 
 
 def draw(index, states, orbit, ox, oy, parts):
@@ -79,10 +86,12 @@ def draw(index, states, orbit, ox, oy, parts):
             parts.append('<circle cx="%.1f" cy="%.1f" r="2.6" fill="#f6f4ef"/>' % (mx, my))
 
     for d in range(4):
-        if states[d] != CORNER_ROOF:
-            continue
         cx, cy = px(C[d])
-        parts.append('<circle cx="%.1f" cy="%.1f" r="5.5" fill="none" stroke="#b4432f" stroke-width="2"/>' % (cx, cy))
+        if states[d] == CORNER_ROOF:
+            parts.append('<circle cx="%.1f" cy="%.1f" r="5.5" fill="none" stroke="#b4432f" stroke-width="2"/>' % (cx, cy))
+        elif states[d] == CORNER_UNDER:
+            parts.append('<circle cx="%.1f" cy="%.1f" r="5.5" fill="none" stroke="#4a6b86" '
+                         'stroke-width="2" stroke-dasharray="3 2.5"/>' % (cx, cy))
 
     c0 = px(C[0])
     parts.append('<circle cx="%.1f" cy="%.1f" r="2.6" fill="#3b7dd8"/>' % c0)
@@ -103,7 +112,8 @@ def build():
              % (width, height, width, height),
              '<rect width="100%" height="100%" fill="#faf8f4"/>',
              '<text x="%d" y="24" font-family="monospace" font-size="15" fill="#2f2a24">'
-             'The 24 shapes to model &#183; A=empty  R=roofed  B=continues up</text>' % PAD]
+             'The 70 shapes to model &#183; A=empty  R=roofed  B=continues up  '
+             'U=soffit under an arch</text>' % PAD]
     for i, (states, orbit) in enumerate(cs):
         ox = PAD + (i % COLS) * (S + GAP)
         oy = TOP + (i // COLS) * (S + GAP)
@@ -114,11 +124,12 @@ def build():
         ('<rect x="%d" y="%d" width="16" height="12" fill="%s" stroke="#cfc8bb"/>' % (PAD, ly, FILL[CORNER_AIR]), "A  empty quarter"),
         ('<rect x="%d" y="%d" width="16" height="12" fill="%s" stroke="#cfc8bb"/>' % (PAD + 150, ly, FILL[CORNER_ROOF]), "R  solid, roof on top"),
         ('<rect x="%d" y="%d" width="16" height="12" fill="%s" stroke="#cfc8bb"/>' % (PAD + 330, ly, FILL[CORNER_BODY]), "B  solid, carries on up"),
+        ('<rect x="%d" y="%d" width="16" height="12" fill="%s" stroke="#cfc8bb"/>' % (PAD + 520, ly, FILL[CORNER_UNDER]), "U  empty, solid above"),
     ]
     for shape, _ in legend:
         parts.append(shape)
     for i, (_, text) in enumerate(legend):
-        x = PAD + [0, 150, 330][i] + 22
+        x = PAD + [0, 150, 330, 520][i] + 22
         parts.append('<text x="%d" y="%d" font-family="monospace" font-size="11" fill="#2f2a24">%s</text>' % (x, ly + 10, text))
 
     ly2 = ly + 26
@@ -130,7 +141,8 @@ def build():
     parts.append('<text x="%d" y="%d" font-family="monospace" font-size="11" fill="#2f2a24">roof cap (ridge on the grid vertex)</text>' % (PAD + 532, ly2 + 9))
     parts.append('<circle cx="%d" cy="%d" r="2.6" fill="#3b7dd8"/>' % (PAD, ly2 + 26))
     parts.append('<text x="%d" y="%d" font-family="monospace" font-size="11" fill="#2f2a24">'
-                 'local corner 0 &#183; xN = how many of the 81 orientations this one shape covers</text>' % (PAD + 12, ly2 + 30))
+                 'local corner 0 &#183; dashed ring = soffit &#183; xN = how many of the 256 '
+                 'orientations this one shape covers</text>' % (PAD + 12, ly2 + 30))
     parts.append("</svg>")
     return "\n".join(parts)
 

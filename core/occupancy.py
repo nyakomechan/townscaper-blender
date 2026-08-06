@@ -25,10 +25,31 @@ Two properties fall out of the same argument, and the tileset depends on both:
   the other concludes too.  Consistency is a property of the field, not
   something the solver has to enforce.
 
-Columns are filled from the ground up: ``height[v]`` levels, no floating blocks.
-That is what the game does, and it collapses the geometry enormously -- the mask
-of solid corners can only shrink going up, so a floor is never needed above
-level 0 and every place the mask shrinks is exactly a roof.
+A column is a **bitmask**, one bit per level, so it can have gaps: that is what
+an arch, a bridge or a tunnel is.  The obvious cheaper model -- a single height,
+filled from the ground up -- was what this started as, and it is worth being
+precise about what lifting it costs, because the answer is *one corner state*.
+
+With gaps allowed, the surface between a cell and the one above it exists in two
+cases rather than one: solid below and air above is a **roof**, and air below
+and solid above is a **soffit**, the ceiling of the passage.  Both are drawn by
+the *lower* cell, which is why a corner only ever has to know what is here and
+what is above, never what is below.  Four states, not eight:
+
+* nothing here, nothing above -- :data:`CORNER_AIR`
+* solid, air above -- :data:`CORNER_ROOF`
+* solid, solid above -- :data:`CORNER_BODY`
+* air, solid above -- :data:`CORNER_UNDER`
+
+The vertical sockets fall out of the same choice and become *more* correct.
+A cell says upward "this is the solid mask of the level above me" and downward
+"this is my own solid mask", and those two are the same set seen from either
+side, so they agree for **any** field.  The old pair said upward "the corners I
+have that carry on up", which agrees with the cell above only when nothing new
+appears -- a monotone column.  Monotonicity was therefore not a convention here
+but a consequence of the socket algebra, and replacing one mask with the other
+is the whole of removing it.  For a column that does start at the ground the two
+masks are identical, so nothing about an existing town changes.
 """
 
 from __future__ import annotations
@@ -46,33 +67,53 @@ from .sockets import (
     rotation_class,
 )
 
-#: Corner states, in the order the tileset keys its geometry off.
+#: Corner states, in the order the tileset keys its geometry off.  Air stays 0
+#: so that ``AAAA`` is still key 0 and an empty cell still packs to nothing.
 CORNER_AIR = 0
 #: Solid here, empty in the level above -- so this corner carries roof.
 CORNER_ROOF = 1
 #: Solid here and in the level above -- the building continues upward.
 CORNER_BODY = 2
+#: Empty here, solid in the level above -- so this corner carries the soffit
+#: that closes the building's underside.  This is the state an arch, a bridge
+#: or a tunnel is made of, and the only one added to make them expressible.
+CORNER_UNDER = 3
 
-NUM_CORNER_STATES = 3
+NUM_CORNER_STATES = 4
 
 #: Single letters for the states, so a tile can be named or tagged by its
 #: corners: ``"RAAA"`` is a roofed corner 0 with the rest empty.
-STATE_LETTERS = {CORNER_AIR: "A", CORNER_ROOF: "R", CORNER_BODY: "B"}
+STATE_LETTERS = {
+    CORNER_AIR: "A",
+    CORNER_ROOF: "R",
+    CORNER_BODY: "B",
+    CORNER_UNDER: "U",
+}
 LETTER_STATES = {letter: state for state, letter in STATE_LETTERS.items()}
 
 
-class Occupancy:
-    """Per-vertex column heights over a :class:`~core.lattice.CellLattice`.
+#: ``_STATE[here][above]``.  The whole four-state model, as a lookup.
+_STATE = (
+    (CORNER_AIR, CORNER_UNDER),
+    (CORNER_ROOF, CORNER_BODY),
+)
 
-    ``height[v]`` is how many levels of vertex column ``v`` are inside a
-    building; 0 means open ground.  Everything else here is derived.
+
+class Occupancy:
+    """Per-vertex column masks over a :class:`~core.lattice.CellLattice`.
+
+    ``column[v]`` has bit *L* set when level *L* of vertex column ``v`` is
+    inside a building.  A mask rather than a height because the gaps are the
+    point: a column with a hole in it is an arch, and one with a hole at the
+    bottom is a tunnel.  Everything else here is derived.
     """
 
-    __slots__ = ("lattice", "height", "shore")
+    __slots__ = ("lattice", "column", "shore", "_ceiling")
 
-    def __init__(self, lattice: CellLattice, height: Optional[Sequence[int]] = None) -> None:
+    def __init__(self, lattice: CellLattice, column: Optional[Sequence[int]] = None) -> None:
         self.lattice = lattice
         count = lattice.mesh.num_vertices
+        self._ceiling = (1 << lattice.levels) - 1
         # The outermost ring of vertices is shoreline and never fills.  This is
         # an invariant of the type rather than a convention, because a solid
         # vertex on the grid boundary would need wall along the *outer* edge of
@@ -80,20 +121,20 @@ class Occupancy:
         # any side socket that could describe it.  Enforcing it here means the
         # solver can never be handed a field that has no solution.
         self.shore = frozenset(lattice.mesh.boundary_vertices())
-        if height is None:
-            self.height: List[int] = [0] * count
+        if column is None:
+            self.column: List[int] = [0] * count
         else:
-            if len(height) != count:
+            if len(column) != count:
                 raise ValueError(
-                    "height has %d entries, the grid has %d vertices"
-                    % (len(height), count)
+                    "column has %d entries, the grid has %d vertices"
+                    % (len(column), count)
                 )
-            self.height = [self._clamp(v, h) for v, h in enumerate(height)]
+            self.column = [self._clamp(v, m) for v, m in enumerate(column)]
 
     def _clamp(self, vertex: int, value: int) -> int:
         if vertex in self.shore:
             return 0
-        return max(0, min(self.lattice.levels, int(value)))
+        return int(value) & self._ceiling
 
     def can_fill(self, vertex: int) -> bool:
         """False for shoreline vertices, which never take a building."""
@@ -103,28 +144,49 @@ class Occupancy:
 
     @property
     def num_vertices(self) -> int:
-        return len(self.height)
+        return len(self.column)
 
     def is_solid(self, vertex: int, level: int) -> bool:
         """Is vertex column ``vertex`` inside a building at ``level``?"""
-        return level < self.height[vertex]
+        return bool(self.column[vertex] >> level & 1)
+
+    def set_column(self, vertex: int, mask: int) -> None:
+        """Set a whole column.  Shoreline vertices clamp to 0 -- see the class."""
+        self.column[vertex] = self._clamp(vertex, mask)
+
+    def set_solid(self, vertex: int, level: int, solid: bool = True) -> None:
+        """Fill or empty a single block: the unit a hand edit works in."""
+        if level < 0 or level >= self.lattice.levels:
+            return
+        bit = 1 << level
+        mask = self.column[vertex]
+        self.set_column(vertex, mask | bit if solid else mask & ~bit)
 
     def set_height(self, vertex: int, levels: int) -> None:
-        """Set a column's height.  Shoreline vertices clamp to 0 -- see the class."""
-        self.height[vertex] = self._clamp(vertex, levels)
+        """Fill from the ground to ``levels``, closing any gaps on the way."""
+        levels = max(0, min(self.lattice.levels, int(levels)))
+        self.set_column(vertex, (1 << levels) - 1)
 
     def fill(self, vertex: int, levels: int = 1) -> None:
         """Mark a vertex as inside a building, ``levels`` storeys tall."""
         self.set_height(vertex, levels)
 
     def clear(self, vertex: int) -> None:
-        self.height[vertex] = 0
+        self.column[vertex] = 0
+
+    def height(self, vertex: int) -> int:
+        """How high the column reaches, counting any gap under the top as built."""
+        return self.column[vertex].bit_length()
+
+    def storeys(self, vertex: int) -> int:
+        """How many levels of the column are actually solid."""
+        return bin(self.column[vertex]).count("1")
 
     def solid_vertices(self) -> List[int]:
-        return [v for v, h in enumerate(self.height) if h > 0]
+        return [v for v, mask in enumerate(self.column) if mask]
 
     def max_height(self) -> int:
-        return max(self.height) if self.height else 0
+        return max((mask.bit_length() for mask in self.column), default=0)
 
     # -- what the tileset asks for ------------------------------------------
 
@@ -137,42 +199,37 @@ class Occupancy:
         corners = self.lattice.face_corners[face]
         mask = 0
         for d in range(4):
-            if level < self.height[corners[d]]:
+            if self.column[corners[d]] >> level & 1:
                 mask |= 1 << d
         return mask
 
     def corner_states(self, face: int, level: int) -> Tuple[int, int, int, int]:
         """Per-corner ``CORNER_*`` state for one cell.
 
-        This is the cell's entire structural identity.  Because column heights
-        are monotone, ``solid`` can only shrink going up, so a corner is one of
-        exactly three things and there is never a partial floor to model.
+        This is the cell's entire structural identity, and it is a function of
+        this level and the one above it only.  Both horizontal surfaces -- the
+        roof over a corner with air above, and the soffit under one with air
+        below -- are drawn by the *lower* of the two cells, so a cell never has
+        to look down.
         """
         corners = self.lattice.face_corners[face]
+        roofed = level + 1 >= self.lattice.levels
         out = []
         for d in range(4):
-            top = self.height[corners[d]]
-            if level >= top:
-                out.append(CORNER_AIR)
-            elif level + 1 >= top:
-                out.append(CORNER_ROOF)
-            else:
-                out.append(CORNER_BODY)
+            mask = self.column[corners[d]]
+            above = 0 if roofed else (mask >> (level + 1) & 1)
+            out.append(_STATE[mask >> level & 1][above])
         return (out[0], out[1], out[2], out[3])
 
     def cell_key(self, face: int, level: int) -> int:
-        """``corner_states`` packed base 3, which is how tiles are looked up."""
+        """``corner_states`` packed base 4, which is how tiles are looked up."""
         corners = self.lattice.face_corners[face]
+        roofed = level + 1 >= self.lattice.levels
         key = 0
         for d in range(3, -1, -1):
-            top = self.height[corners[d]]
-            if level >= top:
-                state = CORNER_AIR
-            elif level + 1 >= top:
-                state = CORNER_ROOF
-            else:
-                state = CORNER_BODY
-            key = key * NUM_CORNER_STATES + state
+            mask = self.column[corners[d]]
+            above = 0 if roofed else (mask >> (level + 1) & 1)
+            key = key * NUM_CORNER_STATES + _STATE[mask >> level & 1][above]
         return key
 
     def is_empty_cell(self, face: int, level: int) -> bool:
@@ -183,13 +240,13 @@ class Occupancy:
         return [
             f
             for f in range(self.lattice.num_faces)
-            if self.solid_mask(f, 0) != 0
+            if any(self.solid_mask(f, level) for level in range(self.lattice.levels))
         ]
 
     def stats(self) -> Dict[str, float]:
         solid = self.solid_vertices()
-        total = len(self.height) or 1
-        heights = [self.height[v] for v in solid]
+        total = len(self.column) or 1
+        heights = [self.storeys(v) for v in solid]
         return {
             "solid_vertices": len(solid),
             "vertex_share": len(solid) / total,
@@ -200,7 +257,7 @@ class Occupancy:
 
 
 def pack_key(states: Sequence[int]) -> int:
-    """Pack four ``CORNER_*`` states base 3, corner 0 least significant."""
+    """Pack four ``CORNER_*`` states base 4, corner 0 least significant."""
     key = 0
     for state in reversed(tuple(states)):
         key = key * NUM_CORNER_STATES + state
@@ -240,8 +297,8 @@ def canonical_states(states: Sequence[int]) -> Tuple[Tuple[int, int, int, int], 
     """``(canonical form, quarter turns from it back to ``states``)``.
 
     Enumerating one tile per *rotation class* rather than per orientation is
-    what keeps the number of meshes anyone has to model down to 24 instead of
-    81, so this is how a tile is identified.
+    what keeps the number of meshes anyone has to model down to 70 instead of
+    256, so this is how a tile is identified.
 
     The representative is the one with the smallest packed key, which puts the
     interesting corners first -- ``RAAA`` rather than ``AAAR`` -- because these
@@ -258,7 +315,7 @@ def canonical_states(states: Sequence[int]) -> Tuple[Tuple[int, int, int, int], 
 
 
 def rotation_classes() -> List[Tuple[int, int, int, int]]:
-    """One representative per rotation class: the 24 shapes worth modelling."""
+    """One representative per rotation class: the 70 shapes worth modelling."""
     seen = set()
     out = []
     for key in all_keys():
@@ -353,11 +410,30 @@ def mask_socket(mask: int) -> VSocket:
     return VSocket(canonical, rotation_class(len(set(orbit)), steps))
 
 
+#: The two states that mean "there is building in this cell at this corner".
+#: ``CORNER_UNDER`` is emphatically not one of them: the building it refers to
+#: is in the cell *above*, and this cell only carries its underside.
+SOLID_STATES = (CORNER_ROOF, CORNER_BODY)
+
+
 def solid_mask(states: Sequence[int]) -> int:
-    return sum(1 << d for d in range(4) if states[d] != CORNER_AIR)
+    return sum(1 << d for d in range(4) if states[d] in SOLID_STATES)
+
+
+def above_mask(states: Sequence[int]) -> int:
+    """The corners solid in the level above -- what the ``up`` socket carries.
+
+    The cell above presents the same set downward as its own
+    :func:`solid_mask`, which is why the two agree whatever the field does.
+    """
+    return sum(
+        1 << d for d in range(4) if states[d] in (CORNER_BODY, CORNER_UNDER)
+    )
 
 
 def body_mask(states: Sequence[int]) -> int:
+    """Solid here *and* above.  Only differs from :func:`above_mask` where a
+    column starts partway up, which is exactly what a tunnel is."""
     return sum(1 << d for d in range(4) if states[d] == CORNER_BODY)
 
 
@@ -380,11 +456,18 @@ def sockets_for_states(
     Everything that speaks this model derives its sockets here, so a
     hand-modelled tile and a procedural one weld without either knowing about
     the other.
+
+    ``up`` carries what is solid in the level *above*, and ``down`` what is
+    solid in this one.  Those are the same set described from either side of
+    the same interface, so the pair agrees for any field at all -- which is what
+    lets a column start partway up.  Using ``body_mask`` here instead, as this
+    once did, only agrees when nothing new appears going up, and that is
+    precisely the rule that made arches impossible.
     """
     sides = tuple(
         side_socket(states[d], states[(d + 1) % 4]) for d in range(4)
     )
-    up = mask_socket(body_mask(states))
+    up = mask_socket(above_mask(states))
     down = GROUND_SOCKET if ground else mask_socket(solid_mask(states))
     return (sides, up, down)  # type: ignore[return-value]
 
@@ -456,4 +539,9 @@ def single(lattice: CellLattice, vertex: int, levels: int = 1) -> Occupancy:
 
 
 def from_heights(lattice: CellLattice, heights: Sequence[int]) -> Occupancy:
-    return Occupancy(lattice, heights)
+    """A field of columns that all start at the ground -- the ordinary case."""
+    return Occupancy(lattice, [(1 << max(0, h)) - 1 for h in heights])
+
+
+def from_columns(lattice: CellLattice, columns: Sequence[int]) -> Occupancy:
+    return Occupancy(lattice, columns)

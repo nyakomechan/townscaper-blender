@@ -421,14 +421,16 @@ class TWFC_OT_bake_occupancy(Operator):
 
         field = pipeline.build_occupancy(pipeline.build_lattice(grid, cfg), cfg)
         mesh = obj.data
-        if len(field.height) != len(mesh.vertices):
+        if field.num_vertices != len(mesh.vertices):
             self.report({"ERROR"}, "The grid object does not match these settings")
             return {"CANCELLED"}
 
         buildable = occupancy_store.read_buildable(mesh)
         heights = [
-            height if buildable is None or buildable[vertex] else occupancy_store.AUTO
-            for vertex, height in enumerate(field.height)
+            field.height(vertex)
+            if buildable is None or buildable[vertex]
+            else occupancy_store.AUTO
+            for vertex in range(field.num_vertices)
         ]
         occupancy_store.write_heights(mesh, heights)
         refresh_preview(context, cfg, heights)

@@ -8,6 +8,7 @@ from core.occupancy import (
     CORNER_AIR,
     CORNER_BODY,
     CORNER_ROOF,
+    CORNER_UNDER,
     Occupancy,
     all_keys,
     pack_key,
@@ -58,9 +59,9 @@ def test_height_is_clamped_to_the_lattice():
     field = Occupancy(lat)
     v = interior_vertex(lat)
     field.set_height(v, 99)
-    assert field.height[v] == 4
+    assert field.height(v) == 4
     field.set_height(v, -5)
-    assert field.height[v] == 0
+    assert field.height(v) == 0
 
 
 def test_a_wrong_length_height_list_is_rejected():
@@ -84,7 +85,7 @@ def test_shoreline_vertices_never_fill():
     for v in lat.mesh.boundary_vertices():
         assert not field.can_fill(v)
         field.fill(v, 3)
-        assert field.height[v] == 0
+        assert field.height(v) == 0
 
 
 def test_the_shoreline_is_exactly_the_boundary_loop():
@@ -96,9 +97,9 @@ def test_the_shoreline_is_exactly_the_boundary_loop():
 
 def test_a_height_list_is_clamped_on_the_shoreline_too():
     lat = lattice()
-    field = Occupancy(lat, [3] * lat.mesh.num_vertices)
-    assert all(field.height[v] == 0 for v in lat.mesh.boundary_vertices())
-    assert all(field.height[v] == 3 for v in lat.mesh.interior_vertices())
+    field = occupancy.from_heights(lat, [3] * lat.mesh.num_vertices)
+    assert all(field.height(v) == 0 for v in lat.mesh.boundary_vertices())
+    assert all(field.height(v) == 3 for v in lat.mesh.interior_vertices())
 
 
 def test_rim_cells_show_air_on_their_outer_side():
@@ -141,8 +142,13 @@ def test_a_column_reaching_the_ceiling_is_still_roofed():
     assert field.corner_states(face, 2)[d] == CORNER_ROOF
 
 
-def test_solid_masks_only_ever_shrink_going_up():
-    """Monotone columns are what make a floor unnecessary above level 0."""
+def test_generated_columns_still_only_shrink_going_up():
+    """The generator builds from the ground up, and is meant to keep doing so.
+
+    The *model* stopped requiring it when the soffit state arrived -- that is
+    what makes an arch expressible -- so this is now a statement about
+    :func:`~core.occupancy.generate` alone, not about the type.
+    """
     lat = lattice(levels=8)
     field = occupancy.generate(lat, seed=3, density=0.5, mean_height=4.0)
     for face in range(lat.num_faces):
@@ -151,15 +157,24 @@ def test_solid_masks_only_ever_shrink_going_up():
             assert upper & ~lower == 0
 
 
-def test_body_corners_are_exactly_the_ones_solid_above():
+def test_the_above_mask_is_exactly_what_is_solid_one_level_up():
+    """The property the vertical sockets are built on, checked on a field with
+    holes in it -- where ``body_mask`` would not do, since a corner can be solid
+    above without being solid here."""
+    from core.occupancy import above_mask, body_mask
+
     lat = lattice(levels=8)
     field = occupancy.generate(lat, seed=1, density=0.5, mean_height=4.0)
+    for v in lat.mesh.interior_vertices()[::7]:
+        field.set_column(v, 0b10110)  # air, then two storeys, a gap, one more
+
+    differed = 0
     for face in range(lat.num_faces):
         for level in range(lat.levels - 1):
             states = field.corner_states(face, level)
-            above = field.solid_mask(face, level + 1)
-            body = sum(1 << d for d in range(4) if states[d] == CORNER_BODY)
-            assert body == above
+            assert above_mask(states) == field.solid_mask(face, level + 1)
+            differed += above_mask(states) != body_mask(states)
+    assert differed, "the holes made no difference; the test proves nothing"
 
 
 def test_two_cells_sharing_an_edge_agree_about_it():
@@ -181,6 +196,112 @@ def test_two_cells_sharing_an_edge_agree_about_it():
             assert theirs[(back + 1) % 4] == states[d]
 
 
+# -- columns with holes in them ---------------------------------------------
+
+
+def test_a_column_can_start_off_the_ground():
+    """A tunnel: air at level 0, building above it."""
+    lat = lattice(levels=6)
+    field = Occupancy(lat)
+    v = interior_vertex(lat)
+    field.set_column(v, 0b1110)  # levels 1, 2, 3
+    face = lat.mesh.vertex_faces(v)[0]
+    d = lat.face_corners[face].index(v)
+    assert [field.corner_states(face, level)[d] for level in range(6)] == [
+        CORNER_UNDER, CORNER_BODY, CORNER_BODY, CORNER_ROOF, CORNER_AIR, CORNER_AIR
+    ]
+
+
+def test_a_column_can_have_two_holes_in_it():
+    """The reason the field is a mask and not a pair of heights."""
+    lat = lattice(levels=7)
+    field = Occupancy(lat)
+    v = interior_vertex(lat)
+    field.set_column(v, 0b0101010)  # solid at 1, 3 and 5
+    face = lat.mesh.vertex_faces(v)[0]
+    d = lat.face_corners[face].index(v)
+    assert [field.corner_states(face, level)[d] for level in range(7)] == [
+        CORNER_UNDER, CORNER_ROOF,
+        CORNER_UNDER, CORNER_ROOF,
+        CORNER_UNDER, CORNER_ROOF,
+        CORNER_AIR,
+    ]
+
+
+def test_the_soffit_state_never_appears_at_the_top_level():
+    """There is nothing above the lattice for it to hang from."""
+    lat = lattice(levels=4)
+    field = Occupancy(lat)
+    for v in lat.mesh.interior_vertices():
+        field.set_column(v, 0b1111)
+    for face in range(lat.num_faces):
+        assert CORNER_UNDER not in field.corner_states(face, lat.levels - 1)
+
+
+def test_setting_a_height_closes_any_holes():
+    lat = lattice(levels=6)
+    field = Occupancy(lat)
+    v = interior_vertex(lat)
+    field.set_column(v, 0b100001)
+    field.set_height(v, 3)
+    assert field.column[v] == 0b111
+
+
+def test_one_block_at_a_time_is_the_unit_a_hand_edit_works_in():
+    lat = lattice(levels=6)
+    field = Occupancy(lat)
+    v = interior_vertex(lat)
+    field.set_height(v, 4)
+    field.set_solid(v, 1, False)
+    assert field.column[v] == 0b1101
+    field.set_solid(v, 1, True)
+    assert field.column[v] == 0b1111
+    # off the end of the lattice, and on the shoreline, both do nothing
+    field.set_solid(v, 99, True)
+    assert field.column[v] == 0b1111
+    shore = next(iter(field.shore))
+    field.set_solid(shore, 0, True)
+    assert field.column[shore] == 0
+
+
+def test_the_vertical_sockets_agree_for_every_pair_of_levels():
+    """Why an arch is possible at all.
+
+    A cell tells the one above it what is solid up there, and that cell says
+    the same thing about itself, so the pair matches whatever the field does.
+    Checked over all 256 combinations of two consecutive solid masks.
+    """
+    from core.occupancy import above_mask, mask_socket, solid_mask
+    from core.sockets import v_compatible
+
+    state = ((CORNER_AIR, CORNER_UNDER), (CORNER_ROOF, CORNER_BODY))
+    for lower_mask in range(16):
+        for upper_mask in range(16):
+            lower = tuple(
+                state[lower_mask >> d & 1][upper_mask >> d & 1] for d in range(4)
+            )
+            upper = tuple(state[upper_mask >> d & 1][0] for d in range(4))
+            assert v_compatible(
+                mask_socket(above_mask(lower)), mask_socket(solid_mask(upper))
+            ), (lower_mask, upper_mask)
+
+
+def test_a_ground_up_column_gets_the_sockets_it_always_did():
+    """The compatibility promise: nothing about an existing town moves.
+
+    ``above_mask`` and ``body_mask`` are the same set as long as nothing new
+    appears going up, so the whole change is invisible to a field built from
+    the ground.
+    """
+    from core.occupancy import above_mask, body_mask
+
+    for key in all_keys():
+        states = unpack_key(key)
+        if CORNER_UNDER in states:
+            continue
+        assert above_mask(states) == body_mask(states)
+
+
 # -- keys -------------------------------------------------------------------
 
 
@@ -189,9 +310,9 @@ def test_pack_and_unpack_round_trip():
         assert pack_key(unpack_key(key)) == key
 
 
-def test_there_are_eighty_one_structural_classes():
-    assert len(all_keys()) == 81
-    assert len(set(all_keys())) == 81
+def test_there_are_two_hundred_and_fifty_six_structural_classes():
+    assert len(all_keys()) == 256
+    assert len(set(all_keys())) == 256
 
 
 def test_corner_zero_is_the_least_significant_digit():
@@ -199,7 +320,7 @@ def test_corner_zero_is_the_least_significant_digit():
         CORNER_ROOF, CORNER_AIR, CORNER_AIR, CORNER_AIR
     )
     assert pack_key((1, 0, 0, 0)) == 1
-    assert pack_key((0, 1, 0, 0)) == 3
+    assert pack_key((0, 1, 0, 0)) == 4  # base 4, one digit up
 
 
 def test_cell_key_agrees_with_corner_states():
@@ -237,8 +358,8 @@ def test_generate_responds_to_mean_height():
 
 def test_generate_is_deterministic():
     lat = lattice()
-    assert occupancy.generate(lat, seed=7).height == occupancy.generate(lat, seed=7).height
-    assert occupancy.generate(lat, seed=7).height != occupancy.generate(lat, seed=8).height
+    assert occupancy.generate(lat, seed=7).column == occupancy.generate(lat, seed=7).column
+    assert occupancy.generate(lat, seed=7).column != occupancy.generate(lat, seed=8).column
 
 
 def test_generate_is_spatially_smooth():
@@ -253,7 +374,7 @@ def test_generate_is_spatially_smooth():
         for v in range(field.num_vertices):
             for u in adjacency[v]:
                 total += 1
-                if (field.height[v] > 0) != (field.height[u] > 0):
+                if (field.height(v) > 0) != (field.height(u) > 0):
                     differing += 1
         return differing / total
 
@@ -265,7 +386,7 @@ def test_single_fills_exactly_one_vertex():
     v = interior_vertex(lat)
     field = occupancy.single(lat, v, levels=2)
     assert field.solid_vertices() == [v]
-    assert field.height[v] == 2
+    assert field.height(v) == 2
 
 
 def test_built_faces_are_the_cells_a_filled_vertex_touches():
@@ -324,10 +445,10 @@ def test_states_can_be_read_out_of_an_object_name():
 
 
 def test_a_side_socket_mirrors_across_the_edge():
-    from core.occupancy import side_socket
+    from core.occupancy import CORNER_UNDER, side_socket
     from core.sockets import h_compatible, mirror_h
 
-    states = (CORNER_AIR, CORNER_ROOF, CORNER_BODY)
+    states = (CORNER_AIR, CORNER_ROOF, CORNER_BODY, CORNER_UNDER)
     for a in states:
         for b in states:
             assert h_compatible(side_socket(a, b), side_socket(b, a))
@@ -335,7 +456,7 @@ def test_a_side_socket_mirrors_across_the_edge():
 
 
 def test_mask_socket_turns_in_step_with_the_mask():
-    """What makes 24 authored shapes cover all 81 orientations."""
+    """What makes 70 authored shapes cover all 256 orientations."""
     from core.occupancy import mask_socket, rotate_mask
     from core.sockets import rotate_v
 
@@ -390,11 +511,11 @@ def test_ground_never_matches_a_mask():
 # -- rotation classes -------------------------------------------------------
 
 
-def test_there_are_twenty_four_shapes_covering_all_eighty_one_orientations():
+def test_seventy_shapes_cover_all_two_hundred_and_fifty_six_orientations():
     from core.occupancy import canonical_states, rotate_states, rotation_classes
 
     classes = rotation_classes()
-    assert len(classes) == 24
+    assert len(classes) == 70
     covered = set()
     for states in classes:
         for steps in range(4):
@@ -415,11 +536,14 @@ def test_canonical_states_reports_the_turns_back_to_the_original():
 
 def test_only_two_shapes_have_no_geometry_to_model():
     from core.builtin_tiles import has_step, has_wall
-    from core.occupancy import rotation_classes
+    from core.occupancy import CORNER_UNDER, rotation_classes
 
     silent = [
         s
         for s in rotation_classes()
-        if not has_wall(s) and not has_step(s) and CORNER_ROOF not in s
+        if not has_wall(s)
+        and not has_step(s)
+        and CORNER_ROOF not in s
+        and CORNER_UNDER not in s
     ]
     assert silent == [(CORNER_AIR,) * 4, (CORNER_BODY,) * 4]

@@ -674,11 +674,11 @@ def scanner(addon, monkeypatch):
     return scan
 
 
-def test_twenty_two_modelled_shapes_cover_all_eighty_one_orientations(addon, scanner):
+def test_the_modelled_shapes_cover_every_orientation(addon, scanner):
     """The payoff: one mesh per shape, the tileset supplies the rest."""
     builtin = importlib.import_module("%s.core.builtin_tiles" % PACKAGE)
     objects = _hand_modelled_collection(addon)
-    assert len(objects) == 22  # one mesh per shape that has any geometry
+    assert len(objects) == 68  # one mesh per shape that has any geometry
 
     tileset = scanner.scan_collection(
         None, objects, ground=builtin.GROUND, sky=builtin.SKY, rim=builtin.RIM
@@ -917,7 +917,7 @@ def test_an_unpainted_grid_generates_exactly_what_it_always_did(pipeline, defaul
     cfg = _settings_from_defaults(defaults)
     plain = pipeline.build_occupancy(lat, cfg)
     auto = pipeline.build_occupancy(lat, cfg, [-1] * lat.mesh.num_vertices)
-    assert auto.height == plain.height
+    assert auto.column == plain.column
 
 
 def test_paint_overrides_only_the_vertices_it_names(pipeline, defaults):
@@ -929,9 +929,9 @@ def test_paint_overrides_only_the_vertices_it_names(pipeline, defaults):
     painted[target] = 5
 
     field = pipeline.build_occupancy(lat, cfg, painted)
-    assert field.height[target] == 5
-    assert [h for v, h in enumerate(field.height) if v != target] == [
-        h for v, h in enumerate(plain.height) if v != target
+    assert field.height(target) == 5
+    assert [c for v, c in enumerate(field.column) if v != target] == [
+        c for v, c in enumerate(plain.column) if v != target
     ]
 
 
@@ -941,7 +941,7 @@ def test_paint_cannot_fill_the_shoreline(pipeline, defaults):
     painted = [-1] * lat.mesh.num_vertices
     painted[shore] = 4
     field = pipeline.build_occupancy(lat, _settings_from_defaults(defaults), painted)
-    assert field.height[shore] == 0
+    assert field.height(shore) == 0
 
 
 def test_paint_is_clamped_to_the_storey_count(pipeline, defaults):
@@ -952,7 +952,7 @@ def test_paint_is_clamped_to_the_storey_count(pipeline, defaults):
     painted = [-1] * lat.mesh.num_vertices
     painted[target] = 9
     field = pipeline.build_occupancy(lat, _settings_from_defaults(defaults, levels=3), painted)
-    assert field.height[target] == 3
+    assert field.height(target) == 3
 
 
 def test_the_overlay_refuses_a_field_of_the_wrong_size(pipeline, defaults):
@@ -972,7 +972,7 @@ def test_painted_only_leaves_the_generator_out_entirely(pipeline, defaults):
         lat, _settings_from_defaults(defaults, painted_only=True), painted
     )
     assert field.solid_vertices() == [target]
-    assert field.height[target] == 4
+    assert field.height(target) == 4
 
 
 def test_painted_only_with_nothing_painted_gives_a_bare_town(pipeline, defaults):
@@ -991,7 +991,7 @@ def test_painted_only_ignores_the_settings_it_greys_out(pipeline, defaults):
             _settings_from_defaults(
                 defaults, painted_only=True, build_density=density, mean_height=height
             ),
-        ).height
+        ).column
         for density, height in ((0.9, 8.0), (0.1, 1.0))
     ]
     assert fields[0] == fields[1]
