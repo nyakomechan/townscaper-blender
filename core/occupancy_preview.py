@@ -1,42 +1,41 @@
-"""A massing preview of the hand-painted occupancy field.
+"""The painted occupancy field as geometry -- and as the thing you click on.
 
-Painting is blind without one, and a marker at each painted vertex would be
-worse than nothing: the field lives on grid *vertices*, and what a filled vertex
-produces is the quarter of each cell around it -- a diamond straddling the
-vertex, not a block sitting on it.  Those two pictures look nothing alike, and
-the whole reason the occupancy sits on vertices is the shape of the first one.
+Painting is blind without a picture, and a marker at each painted vertex would
+be worse than nothing: the field lives on grid *vertices*, and what a filled
+vertex produces is the quarter of each cell around it -- a diamond straddling
+the vertex, not a block sitting on it.  Those two pictures look nothing alike,
+and the whole reason the occupancy sits on vertices is the shape of the first
+one.  So this draws the real footprint, one quarter-prism per filled block.
 
-So this draws the real footprint.  For each solid vertex, and each cell touching
-it, the quarter running ``vertex -> edge midpoint -> cell centre -> edge
-midpoint`` is extruded to that vertex's height.
+It is also the editing surface, which is the more interesting half.  Every face
+here separates a block that exists from a cell that does not, and there are
+only three ways that happens:
 
-Two facts from :mod:`core.occupancy` keep it to one pass with no bookkeeping:
+* an inner wall, between this quarter and the neighbouring vertex's quarter in
+  the same cell,
+* a cap on top, where the level above is empty,
+* a cap underneath, where the level below is empty.
 
-* The two quarters either side of a grid *edge* both belong to the vertex on
-  that edge, so they are always equally solid and the wall between them is
-  never needed.  Only the two quarters inside a cell belong to different
-  vertices, so those are the only walls that can exist -- one per cell corner,
-  drawn only over the height by which this vertex outranks its neighbour.  That
-  is what makes a row of painted vertices read as one massed building with
-  steps in it rather than as separate towers.
-* The shoreline never fills, so a solid vertex is always interior, so every
-  edge around it has a cell on both sides.  There is no open side to close and
-  no boundary case to write.
+So a face names exactly one empty neighbour, and clicking it can only mean one
+thing -- fill that neighbour, or remove the block the face belongs to.  Both
+are reported per face in :class:`Preview` for the brush to look up after a ray
+hit, which is the whole of turning a click into an edit.
 
-Deliberately not the solved town: an Auto vertex counts as empty here even when
-the generator is about to fill it.  The preview answers "what have I decided",
-which is the question in front of you while painting.  Generate Town answers
-the other one, and takes about a second.
+The fourth possible side, across a grid *edge*, never appears: the quarters on
+either side of a grid edge belong to the same vertex column, so they are always
+equally solid and there is nothing between them.  Nor is it ever on the grid
+boundary, since the shoreline never fills.
 """
 
 from __future__ import annotations
 
-from typing import Sequence, Tuple
+from dataclasses import dataclass, field
+from typing import List, Sequence, Tuple
 
 from .deform import MeshArrays, _Welder
 
-#: Height meaning "no opinion", matching the add-on's stored sentinel.  A
-#: vertex at this value contributes nothing at all.
+#: Column meaning "no opinion", matching the add-on's stored sentinel.  Such a
+#: vertex contributes nothing: the preview shows what has been decided.
 AUTO = -1
 
 #: Material slot for solid massing, and for a vertex explicitly emptied.  An
@@ -49,29 +48,64 @@ MAT_EMPTY = 1
 #: enough to clear the terrain it would otherwise fight with.
 EMPTY_LIFT = 0.03
 
+#: Stands in for "there is no block here" in a face's owner or target.
+NONE = -1
+
+
+@dataclass
+class Preview:
+    """Massing, plus what each face means to a click."""
+
+    arrays: MeshArrays = field(default_factory=MeshArrays)
+    #: The block this face belongs to -- what a remove-click takes away.
+    owner_vertex: List[int] = field(default_factory=list)
+    owner_level: List[int] = field(default_factory=list)
+    #: The empty cell on the other side -- what an add-click fills.
+    target_vertex: List[int] = field(default_factory=list)
+    target_level: List[int] = field(default_factory=list)
+
+    def face_count(self) -> int:
+        return self.arrays.num_faces
+
+    def check(self) -> List[str]:
+        problems = self.arrays.check()
+        for name in ("owner_vertex", "owner_level", "target_vertex", "target_level"):
+            if len(getattr(self, name)) != self.arrays.num_faces:
+                problems.append("%s is not one per face" % name)
+        return problems
+
 
 def preview_arrays(
     positions: Sequence[Tuple[float, float]],
     faces: Sequence[Sequence[int]],
-    heights: Sequence[int],
+    columns: Sequence[int],
     level_height: float = 1.0,
-) -> MeshArrays:
-    """Massing for the painted vertices of a grid.
+) -> Preview:
+    """Massing for the painted columns of a grid.
 
     ``positions`` and ``faces`` describe the flat base grid -- exactly what the
     grid object in the scene already holds, which is why this takes plain
     sequences rather than a :class:`~core.lattice.CellLattice`.  Rebuilding the
     lattice would mean regrowing the grid on every brush stroke.
-    """
-    arrays = MeshArrays()
-    welder = _Welder()
-    count = len(heights)
 
-    def quad(ring: Sequence[Tuple[float, float, float]], material: int) -> None:
+    One face per storey rather than one per run of them: a merged wall would be
+    cheaper, but then a click on it would not name a single block, and naming a
+    single block is the point.
+    """
+    preview = Preview()
+    arrays = preview.arrays
+    welder = _Welder()
+    count = len(columns)
+
+    def quad(ring, material, owner, target) -> None:
         arrays.loop_starts.append(len(arrays.loop_verts))
         arrays.loop_totals.append(len(ring))
         arrays.loop_verts.extend(welder.add(point) for point in ring)
         arrays.materials.append(material)
+        preview.owner_vertex.append(owner[0])
+        preview.owner_level.append(owner[1])
+        preview.target_vertex.append(target[0])
+        preview.target_level.append(target[1])
 
     for face in faces:
         size = len(face)
@@ -82,50 +116,67 @@ def preview_arrays(
             sum(positions[v][1] for v in face) / size,
         )
         for corner, vertex in enumerate(face):
-            height = heights[vertex] if vertex < count else AUTO
-            if height < 0:
+            mask = columns[vertex] if vertex < count else AUTO
+            if mask < 0:
                 continue
 
             here = positions[vertex]
-            after = positions[face[(corner + 1) % size]]
-            before = positions[face[(corner - 1) % size]]
+            after = face[(corner + 1) % size]
+            before = face[(corner - 1) % size]
             # Counter-clockwise, matching the grid face it is cut from, so the
             # caps come out facing up and the walls facing outward.
             ring = (
                 here,
-                ((here[0] + after[0]) * 0.5, (here[1] + after[1]) * 0.5),
+                ((here[0] + positions[after][0]) * 0.5, (here[1] + positions[after][1]) * 0.5),
                 centre,
-                ((here[0] + before[0]) * 0.5, (here[1] + before[1]) * 0.5),
+                ((here[0] + positions[before][0]) * 0.5, (here[1] + positions[before][1]) * 0.5),
             )
 
-            if height == 0:
+            if mask == 0:
                 lift = EMPTY_LIFT * level_height
-                quad([(x, y, lift) for x, y in ring], MAT_EMPTY)
+                quad(
+                    [(x, y, lift) for x, y in ring],
+                    MAT_EMPTY,
+                    (NONE, NONE),
+                    (vertex, 0),
+                )
                 continue
 
-            top = height * level_height
-            quad([(x, y, top) for x, y in ring], MAT_SOLID)
-            quad([(x, y, 0.0) for x, y in reversed(ring)], MAT_SOLID)
-
-            # The two walls inside this cell, each held down by the neighbour
-            # sharing it.  Ring point 0 is the vertex itself and point 2 the
-            # cell centre, so segments 1->2 and 2->3 are exactly those two.
-            for start, neighbour in ((1, face[(corner + 1) % size]), (2, face[(corner - 1) % size])):
-                other = heights[neighbour] if neighbour < count else AUTO
-                base = max(0, other) * level_height
-                if base >= top:
+            for level in range(mask.bit_length()):
+                if not mask >> level & 1:
                     continue
-                lo = ring[start]
-                hi = ring[start + 1]
-                quad(
-                    [
-                        (lo[0], lo[1], base),
-                        (hi[0], hi[1], base),
-                        (hi[0], hi[1], top),
-                        (lo[0], lo[1], top),
-                    ],
-                    MAT_SOLID,
-                )
+                owner = (vertex, level)
+                low = level * level_height
+                high = low + level_height
+
+                if not mask >> (level + 1) & 1:
+                    quad([(x, y, high) for x, y in ring], MAT_SOLID, owner,
+                         (vertex, level + 1))
+                if level == 0 or not mask >> (level - 1) & 1:
+                    # At level 0 the cap is buried in the terrain, and there is
+                    # nothing below the ground to fill, so it names no target.
+                    below = (vertex, level - 1) if level else (NONE, NONE)
+                    quad([(x, y, low) for x, y in reversed(ring)], MAT_SOLID, owner, below)
+
+                # The two walls inside this cell, each facing a different
+                # neighbouring vertex.  Ring point 0 is the vertex itself and
+                # point 2 the cell centre, so segments 1->2 and 2->3 are those.
+                for start, neighbour in ((1, after), (2, before)):
+                    other = columns[neighbour] if neighbour < count else AUTO
+                    if max(0, other) >> level & 1:
+                        continue
+                    lo, hi = ring[start], ring[start + 1]
+                    quad(
+                        [
+                            (lo[0], lo[1], low),
+                            (hi[0], hi[1], low),
+                            (hi[0], hi[1], high),
+                            (lo[0], lo[1], high),
+                        ],
+                        MAT_SOLID,
+                        owner,
+                        (neighbour, level),
+                    )
 
     arrays.coords = welder.coords
-    return arrays
+    return preview

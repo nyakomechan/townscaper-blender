@@ -205,12 +205,14 @@ class TWFC_PT_town_paint(_Base, Panel):
             layout.label(text="Select vertices, then paint them", icon="INFO")
             return
 
-        layout.prop(cfg, "paint_height")
+        layout.prop(cfg, "paint_mode", expand=True)
+        if cfg.paint_mode == "COLUMN":
+            layout.prop(cfg, "paint_height")
         row = layout.row(align=True)
         row.operator("twfc.paint_occupancy", icon="BRUSH_DATA")
         row.operator("twfc.edit_grid", text="", icon="EDITMODE_HLT")
 
-        painted = occupancy_store.count_painted(occupancy_store.read_heights(grid.data))
+        painted = occupancy_store.count_painted(occupancy_store.read_columns(grid.data))
         layout.label(text="%d vertices set by hand" % painted, icon="VERTEXSEL")
         row = layout.row(align=True)
         row.operator("twfc.bake_occupancy", icon="FILE_TICK")

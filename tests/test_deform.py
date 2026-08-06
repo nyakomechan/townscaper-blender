@@ -329,12 +329,15 @@ def test_a_tunnelled_town_strands_no_vertices():
     assert len(used) == arrays.num_vertices
 
 
-def test_carving_a_passage_adds_geometry_rather_than_removing_it():
-    """A tunnel is not a hole punched in the mesh: the walls of the passage and
-    its ceiling are all new surface."""
+def test_the_soffit_appears_only_where_a_passage_was_asked_for():
+    """A town built from the ground up must not grow undersides by accident --
+    that would mean the new state was leaking into the ordinary case."""
+    from core.builtin_tiles import MAT_SOFFIT
+
     plain = assemble(*solved(seed=1, rings=5, levels=5))
     holed = assemble(*tunnelled(seed=1, rings=5, levels=5))
-    assert holed.num_faces > plain.num_faces
+    assert MAT_SOFFIT not in plain.materials
+    assert holed.materials.count(MAT_SOFFIT) > 0
 
 
 def test_geometry_stays_within_the_town_footprint():

@@ -192,10 +192,11 @@ user-authored path, which is newer and less exercised.
 
 ### 3.7 Manual editing
 
-Covered end to end by two scripts, both passing on 4.2.12 and 4.5.4: 46
-headless checks for the field, the preview, staleness and Painted Only, and 9
-in a real window for the brush's ray-to-vertex picking. What is left for a
-human is the
+Covered end to end by two scripts, both passing on 4.2.12 and 4.5.4: 57
+headless checks for the field, the preview, staleness, Painted Only and
+tunnels, and 13 in a real window for the brush's picking -- including every
+visible preview face projected to the screen and raycast back to itself, 300
+of 300. What is left for a human is the
 part no script can reach, because Blender's Python API cannot synthesise mouse
 events — **the modal brush's event handling has never been driven by an actual
 mouse.**
@@ -223,6 +224,13 @@ mouse.**
 - [ ] Tick **Painted Only** and confirm the four settings below it grey out
       rather than disappear — the panel must not change height, or nothing
       says *what* the checkbox switched off.
+- [ ] In *Block* mode, click a wall half way up a column and confirm the block
+      lands on the near side of the face, not inside the column.
+- [ ] <kbd>Ctrl</kbd>-click a wall to knock a hole through a building, then
+      **Generate Town** and look under it. The arch should have a flat
+      underside in the *TWFC Soffit* material and no hole to see through.
+- [ ] Click the air between two towers to bridge them. The first click has
+      nothing to land on unless a face of one tower is under the cursor.
 
 The two hazards are both about the field outliving the grid it describes:
 
