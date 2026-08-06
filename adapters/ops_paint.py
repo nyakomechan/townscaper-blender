@@ -12,10 +12,14 @@ two columns -- so consistency is a property of the field rather than something
 an edit could break.  The only rule is the shoreline, and
 :func:`~adapters.occupancy_store.apply` skips it.
 
-The edit-mode operator is the one that does the work.  Blender's box, circle
-and lasso selection are a better vertex-picking UI than anything this add-on
-could write, and going through the selection means undo, repeat and the F9
-adjust panel all arrive for free.
+There are two ways in and one way through.  The edit-mode operator hands the
+vertex picking to Blender: box, circle and lasso select are a better tool than
+anything written here, and going through the selection means undo, repeat and
+the F9 adjust panel all arrive for free.  The modal brush is for the other half
+of the job -- laying out a shape by dragging over it -- and does nothing more
+than turn a mouse position into a vertex index.  Both then call
+:func:`~adapters.occupancy_store.apply`, so what a click *means* is defined
+once.
 """
 
 # NOTE: deliberately no ``from __future__ import annotations`` here.  Blender
@@ -190,6 +194,178 @@ class TWFC_OT_paint_selected(Operator):
         return {"FINISHED"}
 
 
+def vertex_under_cursor(grid, region, rv3d, coord):
+    """The grid vertex nearest to what the mouse is over, or ``None``.
+
+    Split out of the modal operator because it is the only part of the brush
+    that can be wrong without being obvious, and this way it can be checked
+    against vertices projected back to the screen.
+    """
+    from bpy_extras import view3d_utils
+
+    if region is None or rv3d is None:
+        return None
+    origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, coord)
+    direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, coord)
+
+    inverse = grid.matrix_world.inverted()
+    hit, location, _, index = grid.ray_cast(inverse @ origin, inverse.to_3x3() @ direction)
+    mesh = grid.data
+    if not hit or index < 0 or index >= len(mesh.polygons):
+        return None
+    # A cell belongs to whichever of its four corners the hit lands nearest,
+    # which is exactly the quarter of that cell the corner would fill.
+    return min(
+        mesh.polygons[index].vertices,
+        key=lambda v: (mesh.vertices[v].co - location).length_squared,
+    )
+
+
+#: Digits that set the brush height outright.
+DIGITS = {
+    "ZERO": 0, "ONE": 1, "TWO": 2, "THREE": 3, "FOUR": 4,
+    "FIVE": 5, "SIX": 6, "SEVEN": 7, "EIGHT": 8, "NINE": 9,
+}
+TALLER = {"EQUAL", "NUMPAD_PLUS", "UP_ARROW"}
+SHORTER = {"MINUS", "NUMPAD_MINUS", "DOWN_ARROW"}
+#: The wheel only reaches the brush with Ctrl down.  Taking it outright would
+#: cost the viewport its zoom, which is not a trade any brush should make.
+WHEEL = {"WHEELUPMOUSE": 1, "WHEELDOWNMOUSE": -1}
+
+
+class TWFC_OT_paint_occupancy(Operator):
+    bl_idname = "twfc.paint_occupancy"
+    bl_label = "Paint"
+    bl_description = "Drag over the grid to place buildings; Esc or right-click to stop"
+    # No UNDO: a session covers many strokes, and collapsing them into one
+    # undo step would make a long paint impossible to walk back through.  Each
+    # stroke pushes its own instead.
+    bl_options = {"REGISTER"}
+
+    @classmethod
+    def poll(cls, context):
+        if context.mode != "OBJECT" or context.area is None or context.area.type != "VIEW_3D":
+            return False
+        return occupancy_store.grid_object(settings(context)) is not None
+
+    def invoke(self, context, event):
+        cfg = self._cfg = settings(context)
+        self._grid = occupancy_store.grid_object(cfg)
+        if occupancy_store.is_stale(self._grid, cfg):
+            # Every stroke would be thrown away by the next Generate Grid, so
+            # starting at all is worse than refusing.
+            self.report({"ERROR"}, "The grid is older than these settings. Generate Grid first")
+            return {"CANCELLED"}
+
+        mesh = self._grid.data
+        self._heights = occupancy_store.read_heights(mesh)
+        if self._heights is None:
+            self.report({"ERROR"}, "This grid has no occupancy field. Generate Grid first")
+            return {"CANCELLED"}
+        self._buildable = occupancy_store.read_buildable(mesh)
+        self._levels = cfg.levels
+        self._height = min(cfg.paint_height, cfg.levels)
+        self._mode = None
+        self._touched = set()
+        self._changed = 0
+        self._dirty = False
+
+        context.window_manager.modal_handler_add(self)
+        context.window.cursor_modal_set("PAINT_BRUSH")
+        self._show(context)
+        return {"RUNNING_MODAL"}
+
+    # -- the loop -----------------------------------------------------------
+
+    def modal(self, context, event):
+        if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
+            return self._end(context)
+
+        if event.type == "LEFTMOUSE":
+            if event.value == "PRESS":
+                # Ctrl empties and Shift returns the vertex to the generator,
+                # decided once at press so a stroke keeps its meaning even if
+                # the key is let go halfway across.
+                self._mode = "AUTO" if event.shift else ("CLEAR" if event.ctrl else "SET")
+                self._touched = set()
+                self._paint(context, event)
+            elif event.value == "RELEASE" and self._mode is not None:
+                self._mode = None
+                self._push()
+            return {"RUNNING_MODAL"}
+
+        if event.type == "MOUSEMOVE" and self._mode is not None:
+            self._paint(context, event)
+            return {"RUNNING_MODAL"}
+
+        if event.value == "PRESS":
+            step = WHEEL.get(event.type, 0) if event.ctrl else 0
+            if event.type in DIGITS:
+                self._height = min(DIGITS[event.type], self._levels)
+            elif event.type in TALLER:
+                step = 1
+            elif event.type in SHORTER:
+                step = -1
+            elif not step:
+                return {"PASS_THROUGH"}
+            if step:
+                self._height = max(0, min(self._levels, self._height + step))
+            self._show(context)
+            return {"RUNNING_MODAL"}
+
+        # Everything else -- orbit, zoom, pan -- belongs to the viewport.
+        return {"PASS_THROUGH"}
+
+    def _paint(self, context, event):
+        vertex = vertex_under_cursor(
+            self._grid,
+            context.region,
+            context.region_data,
+            (event.mouse_region_x, event.mouse_region_y),
+        )
+        if vertex is None or vertex in self._touched:
+            # Once per vertex per stroke, so dragging back over your own line
+            # does not stack storeys up under the cursor.
+            return
+        self._touched.add(vertex)
+        moved = occupancy_store.apply(
+            self._heights, self._buildable, [vertex], self._mode, self._height, self._levels
+        )
+        if not moved:
+            return
+        self._changed += moved
+        self._dirty = True
+        occupancy_store.write_heights(self._grid.data, self._heights)
+        refresh_preview(context, self._cfg, self._heights)
+
+    def _push(self):
+        """One undo step per stroke, and none for a stroke that drew nothing."""
+        if self._dirty:
+            self._dirty = False
+            bpy.ops.ed.undo_push(message="Paint Occupancy")
+
+    # -- chrome --------------------------------------------------------------
+
+    def _show(self, context):
+        context.workspace.status_text_set(
+            "Paint: %d storeys  |  digits, +/- or Ctrl+wheel  |  Ctrl empty  |  "
+            "Shift auto  |  Esc to stop" % self._height
+        )
+
+    def _end(self, context):
+        context.workspace.status_text_set(None)
+        context.window.cursor_modal_restore()
+        self._cfg.paint_height = self._height
+        refresh_preview(context, self._cfg, self._heights)
+        self._push()
+        self.report({"INFO"}, "%d vertices changed" % self._changed)
+        return {"FINISHED"}
+
+    def cancel(self, context):
+        context.workspace.status_text_set(None)
+        context.window.cursor_modal_restore()
+
+
 class TWFC_OT_edit_grid(Operator):
     bl_idname = "twfc.edit_grid"
     bl_label = "Edit the Grid"
@@ -285,6 +461,7 @@ class TWFC_OT_clear_occupancy(Operator):
 
 CLASSES = (
     TWFC_OT_paint_selected,
+    TWFC_OT_paint_occupancy,
     TWFC_OT_edit_grid,
     TWFC_OT_bake_occupancy,
     TWFC_OT_clear_occupancy,

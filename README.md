@@ -67,11 +67,20 @@ can cancel with <kbd>Esc</kbd>.
 
 ### Placing buildings by hand
 
-Under *Manual Edit*, **Edit the Grid** opens the grid in edit mode. Select
-vertices with any of Blender's usual tools and press **Set**, **Raise**,
-**Lower** or **Empty**; **Auto** hands them back. A massing preview updates as
-you go, showing the quarter-cell footprint each painted vertex actually
-produces.
+Two ways in, under *Manual Edit*. **Paint** starts a brush: drag over the grid
+to raise columns to `Height`, <kbd>Ctrl</kbd>-drag to empty them,
+<kbd>Shift</kbd>-drag to hand them back to the generator, digits or
+<kbd>+</kbd>/<kbd>−</kbd> or <kbd>Ctrl</kbd>-wheel to change the height, and
+<kbd>Esc</kbd> to stop. Orbit and zoom keep working throughout, and each stroke
+is its own undo step.
+
+For anything laid out rather than drawn, **Edit the Grid** opens the grid in
+edit mode instead: select vertices with box, circle or lasso select and press
+**Set**, **Raise**, **Lower**, **Empty** or **Auto**.
+
+Either way a massing preview updates as you go, showing the quarter-cell
+footprint each painted vertex actually produces — a diamond straddling the
+vertex, which is not the shape a marker on the vertex would suggest.
 
 Painting overrides the generator *per vertex* rather than replacing it, so a
 square you clear stays cleared while `Density` still decides everywhere else.

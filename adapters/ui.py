@@ -200,9 +200,13 @@ class TWFC_PT_town_paint(_Base, Panel):
             layout.label(text="Select vertices, then paint them", icon="INFO")
             return
 
+        layout.prop(cfg, "paint_height")
+        row = layout.row(align=True)
+        row.operator("twfc.paint_occupancy", icon="BRUSH_DATA")
+        row.operator("twfc.edit_grid", text="", icon="EDITMODE_HLT")
+
         painted = occupancy_store.count_painted(occupancy_store.read_heights(grid.data))
         layout.label(text="%d vertices set by hand" % painted, icon="VERTEXSEL")
-        layout.operator("twfc.edit_grid", icon="EDITMODE_HLT")
         row = layout.row(align=True)
         row.operator("twfc.bake_occupancy", icon="FILE_TICK")
         row.operator("twfc.clear_occupancy", icon="X")

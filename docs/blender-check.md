@@ -192,9 +192,25 @@ user-authored path, which is newer and less exercised.
 
 ### 3.7 Manual editing
 
-Covered end to end by `twfc_paint.py`, which passes 38 checks on 4.2.12 and
-4.5.4. What is left for a human is the part a script cannot judge:
+Covered end to end by two scripts, both passing on 4.2.12 and 4.5.4: 38
+headless checks for the field, the preview and staleness, and 9 in a real
+window for the brush's ray-to-vertex picking. What is left for a human is the
+part no script can reach, because Blender's Python API cannot synthesise mouse
+events — **the modal brush's event handling has never been driven by an actual
+mouse.**
 
+- [ ] **Paint**, then drag. Each vertex should take the brush height once per
+      stroke, so dragging back over your own line does not stack storeys.
+- [ ] During a stroke: <kbd>Ctrl</kbd> empties, <kbd>Shift</kbd> returns to
+      Auto, and the modifier is read at the *press*, so letting go halfway does
+      not change what the stroke is doing.
+- [ ] Orbit, pan and zoom while the brush is running. The wheel must still
+      zoom; only <kbd>Ctrl</kbd>-wheel should change the height.
+- [ ] <kbd>Esc</kbd> and right-click both stop it, and the cursor goes back to
+      normal. If the cursor stays a brush, `cursor_modal_restore` was missed on
+      some path.
+- [ ] Undo after several strokes: one step per stroke, and none for a stroke
+      that changed nothing.
 - [ ] **Edit the Grid**, box-select a handful of vertices, press **Set**. The
       massing preview should appear in the same click, as the diamond footprint
       around each vertex rather than a block on each cell.
@@ -203,7 +219,6 @@ Covered end to end by `twfc_paint.py`, which passes 38 checks on 4.2.12 and
       storey — deliberate, but confirm it reads that way in use.
 - [ ] Paint, **Generate Town**, and confirm the town matches the preview's
       silhouette and the preview gets out of the way.
-- [ ] Undo across a paint, a Bake and a Generate Grid.
 
 The two hazards are both about the field outliving the grid it describes:
 
