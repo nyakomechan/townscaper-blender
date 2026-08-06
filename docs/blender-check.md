@@ -192,9 +192,10 @@ user-authored path, which is newer and less exercised.
 
 ### 3.7 Manual editing
 
-Covered end to end by two scripts, both passing on 4.2.12 and 4.5.4: 38
-headless checks for the field, the preview and staleness, and 9 in a real
-window for the brush's ray-to-vertex picking. What is left for a human is the
+Covered end to end by two scripts, both passing on 4.2.12 and 4.5.4: 46
+headless checks for the field, the preview, staleness and Painted Only, and 9
+in a real window for the brush's ray-to-vertex picking. What is left for a
+human is the
 part no script can reach, because Blender's Python API cannot synthesise mouse
 events — **the modal brush's event handling has never been driven by an actual
 mouse.**
@@ -219,6 +220,9 @@ mouse.**
       storey — deliberate, but confirm it reads that way in use.
 - [ ] Paint, **Generate Town**, and confirm the town matches the preview's
       silhouette and the preview gets out of the way.
+- [ ] Tick **Painted Only** and confirm the four settings below it grey out
+      rather than disappear — the panel must not change height, or nothing
+      says *what* the checkbox switched off.
 
 The two hazards are both about the field outliving the grid it describes:
 

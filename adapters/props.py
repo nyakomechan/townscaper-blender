@@ -251,6 +251,15 @@ class TWFC_Settings(PropertyGroup):
         default=1,
         min=0,
     )
+    painted_only: BoolProperty(
+        name="Painted Only",
+        description=(
+            "Build only what has been painted. The generator is not consulted "
+            "at all, so Density and the height settings below do nothing and a "
+            "vertex left on Auto comes out as open ground"
+        ),
+        default=False,
+    )
     build_density: FloatProperty(
         name="Density",
         description=(

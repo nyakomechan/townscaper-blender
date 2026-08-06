@@ -70,6 +70,7 @@ def _prepare(context, cfg):
         stats = dict(
             stats,
             painted=occupancy_store.count_painted(painted),
+            painted_only=bool(getattr(cfg, "painted_only", False)),
             **field.stats(),
         )
     solver = Solver(
@@ -92,7 +93,13 @@ def _finish(context, cfg, solver, lattice, tileset, materials, stats) -> str:
     ops_paint.hide_preview(context)
 
     report = "%s; town %d faces" % (pipeline.describe_grid(stats), arrays.num_faces)
-    if stats.get("painted"):
+    if stats.get("painted_only"):
+        # A bare town is a legitimate thing to ask for, but it looks exactly
+        # like a bug, so the report says which one this is.
+        report += ", from %d painted vertices only" % stats.get("painted", 0)
+        if not stats.get("painted"):
+            report += " -- nothing is painted"
+    elif stats.get("painted"):
         report += ", %d painted" % stats["painted"]
     if solver.attempt_used:
         report += " (after %d restarts)" % solver.attempt_used

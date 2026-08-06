@@ -84,9 +84,14 @@ vertex, which is not the shape a marker on the vertex would suggest.
 
 Painting overrides the generator *per vertex* rather than replacing it, so a
 square you clear stays cleared while `Density` still decides everywhere else.
-Set `Density` to 0 to place every building yourself, or press **Bake** to make
-a generated town explicit and edit it from there. **Clear** hands the whole
-field back.
+Press **Bake** to make a generated town explicit and edit it from there;
+**Clear** hands the whole field back.
+
+To place every building yourself, tick **Painted Only** at the top of
+*Occupancy*. The generator is then not consulted at all, the settings under it
+grey out, and a vertex left on Auto comes out as open ground. It reaches the
+same town as `Density` 0 — the difference is that it says so, and gives you
+your density back when you untick it.
 
 The field is stored on the grid mesh as a `twfc_height` attribute — visible in
 the Spreadsheet editor, saved in the .blend, and carried across a regenerate as

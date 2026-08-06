@@ -127,15 +127,24 @@ def build_occupancy(
     of the town.  Nothing here has to check the result, because every write
     goes through ``set_height`` and clamping the shoreline and the storey
     ceiling is that method's job.
+
+    Under ``painted_only`` the generator is not run at all and the field starts
+    empty, so a vertex left on Auto comes out as ground.  Setting Density to 0
+    would reach the same town, but not the same way round: it makes the
+    generator produce nothing rather than saying not to ask it, and it costs
+    you the density you had set to go back to.
     """
-    field = occupancy.generate(
-        lattice,
-        seed=settings.town_seed,
-        density=settings.build_density,
-        mean_height=settings.mean_height,
-        variation=settings.height_variation,
-        smoothing=settings.height_smoothing,
-    )
+    if getattr(settings, "painted_only", False):
+        field = Occupancy(lattice)
+    else:
+        field = occupancy.generate(
+            lattice,
+            seed=settings.town_seed,
+            density=settings.build_density,
+            mean_height=settings.mean_height,
+            variation=settings.height_variation,
+            smoothing=settings.height_smoothing,
+        )
     if painted is None:
         return field
     if len(painted) != field.num_vertices:

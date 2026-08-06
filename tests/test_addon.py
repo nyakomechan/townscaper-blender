@@ -962,6 +962,47 @@ def test_the_overlay_refuses_a_field_of_the_wrong_size(pipeline, defaults):
         pipeline.build_occupancy(lat, _settings_from_defaults(defaults), [-1] * 3)
 
 
+def test_painted_only_leaves_the_generator_out_entirely(pipeline, defaults):
+    lat = _paint_lattice()
+    target = lat.mesh.interior_vertices()[0]
+    painted = [-1] * lat.mesh.num_vertices
+    painted[target] = 4
+
+    field = pipeline.build_occupancy(
+        lat, _settings_from_defaults(defaults, painted_only=True), painted
+    )
+    assert field.solid_vertices() == [target]
+    assert field.height[target] == 4
+
+
+def test_painted_only_with_nothing_painted_gives_a_bare_town(pipeline, defaults):
+    """A legitimate thing to ask for, and the operator's report says so rather
+    than letting it read as a failed solve."""
+    lat = _paint_lattice()
+    cfg = _settings_from_defaults(defaults, painted_only=True)
+    assert pipeline.build_occupancy(lat, cfg).solid_vertices() == []
+
+
+def test_painted_only_ignores_the_settings_it_greys_out(pipeline, defaults):
+    lat = _paint_lattice()
+    fields = [
+        pipeline.build_occupancy(
+            lat,
+            _settings_from_defaults(
+                defaults, painted_only=True, build_density=density, mean_height=height
+            ),
+        ).height
+        for density, height in ((0.9, 8.0), (0.1, 1.0))
+    ]
+    assert fields[0] == fields[1]
+
+
+def test_a_scene_saved_before_painted_only_existed_still_generates(pipeline, defaults):
+    cfg = _settings_from_defaults(defaults)
+    del cfg.painted_only
+    assert pipeline.build_occupancy(_paint_lattice(), cfg).solid_vertices()
+
+
 def test_the_addon_module_survives_without_blender():
     """Importing outside Blender must not explode; only register() may."""
     sys.modules.pop("bpy", None)

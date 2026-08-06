@@ -147,7 +147,12 @@ class TWFC_PT_town(_Base, Panel):
         if cfg.tileset_source == "BUILTIN":
             box = layout.box()
             box.label(text="Occupancy", icon="VERTEXSEL")
+            box.prop(cfg, "painted_only")
             column = box.column(align=True)
+            # Greyed rather than hidden: what Painted Only switches off is the
+            # point of the checkbox, and a panel that changes height instead
+            # says nothing about why.
+            column.enabled = not cfg.painted_only
             column.prop(cfg, "build_density", slider=True)
             column.prop(cfg, "mean_height")
             column.prop(cfg, "height_variation", slider=True)
