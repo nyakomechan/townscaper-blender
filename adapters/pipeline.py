@@ -6,7 +6,7 @@ translation is in one readable place.
 
 from __future__ import annotations
 
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from ..core import builtin_tiles, occupancy, tripair
 from ..core.frontgrow import generate, weights_for_irregularity
@@ -113,9 +113,22 @@ def builtin_tileset(settings) -> Tileset:
     return builtin_tiles.build_tileset(window_share=settings.window_share)
 
 
-def build_occupancy(lattice: CellLattice, settings) -> Occupancy:
-    """Which vertex columns are inside a building -- the town's actual design."""
-    return occupancy.generate(
+def build_occupancy(
+    lattice: CellLattice,
+    settings,
+    painted: Optional[Sequence[int]] = None,
+) -> Occupancy:
+    """Which vertex columns are inside a building -- the town's actual design.
+
+    ``painted`` is the hand-edited field: an explicit height per vertex, or -1
+    to leave that vertex to the generator.  It is laid *over* the procedural
+    field rather than replacing it, which is what makes the two coexist -- a
+    square somebody cleared stays cleared while Density still decides the rest
+    of the town.  Nothing here has to check the result, because every write
+    goes through ``set_height`` and clamping the shoreline and the storey
+    ceiling is that method's job.
+    """
+    field = occupancy.generate(
         lattice,
         seed=settings.town_seed,
         density=settings.build_density,
@@ -123,6 +136,17 @@ def build_occupancy(lattice: CellLattice, settings) -> Occupancy:
         variation=settings.height_variation,
         smoothing=settings.height_smoothing,
     )
+    if painted is None:
+        return field
+    if len(painted) != field.num_vertices:
+        raise ValueError(
+            "the painted field has %d entries, this grid has %d vertices"
+            % (len(painted), field.num_vertices)
+        )
+    for vertex, height in enumerate(painted):
+        if height >= 0:
+            field.set_height(vertex, height)
+    return field
 
 
 def initial_domains(

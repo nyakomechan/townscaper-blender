@@ -65,6 +65,25 @@ Generation runs in about a second at default settings, so it blocks with a
 progress cursor. Tick **Run in Background** under Output for a modal solve you
 can cancel with <kbd>Esc</kbd>.
 
+### Placing buildings by hand
+
+Under *Manual Edit*, **Edit the Grid** opens the grid in edit mode. Select
+vertices with any of Blender's usual tools and press **Set**, **Raise**,
+**Lower** or **Empty**; **Auto** hands them back. A massing preview updates as
+you go, showing the quarter-cell footprint each painted vertex actually
+produces.
+
+Painting overrides the generator *per vertex* rather than replacing it, so a
+square you clear stays cleared while `Density` still decides everywhere else.
+Set `Density` to 0 to place every building yourself, or press **Bake** to make
+a generated town explicit and edit it from there. **Clear** hands the whole
+field back.
+
+The field is stored on the grid mesh as a `twfc_height` attribute — visible in
+the Spreadsheet editor, saved in the .blend, and carried across a regenerate as
+long as the grid settings have not moved. If they have, the solve stops rather
+than apply the field to a grid it no longer describes.
+
 ### Authoring your own tiles
 
 Model each tile inside the unit cube from `(0,0,0)` to `(1,1,1)` — the **Add
@@ -471,7 +490,11 @@ free choice is "air or roof?", repeated downward until a roof lands; everything
 below is then forced to be building. A body-versus-roof weight never gets
 consulted. That is a large part of why shape belongs in the occupancy field
 rather than in the tileset's weights — and having it there makes it spatially
-coherent and, in principle, paintable.
+coherent and paintable, which is what *Manual Edit* above turned out to be:
+storage, an input path and a preview, with nothing to add to the solver and no
+validation to write. Two cells sharing an edge read the same two vertex
+columns, so a hand-edited field cannot be inconsistent, and the shoreline rule
+means it cannot be unsolvable either.
 
 **A variant is only free if it does not change the tile's outline.** The window
 is the one thing the solver still chooses, and it stays a free choice only
@@ -503,8 +526,11 @@ core/                  pure stdlib, no bpy — the whole algorithm, unit tested
   profile.py             sockets derived from tile cross-sections
   deform.py              unit cube → irregular prism, into flat arrays
   builtin_tiles.py       the procedural tileset, keyed off corner states
+  occupancy_preview.py   quarter-cell massing for the hand-painted field
   svg.py                 previews without Blender
 adapters/              everything that touches bpy
+  occupancy_store.py     the painted field: mesh attributes and a grid fingerprint
+  ops_paint.py           editing that field, and the preview object
 tests/                 pytest; excluded from the shipped zip
 tilesets/default.json  the built-in tileset, exported
 docs/shapes_sheet.py   regenerates docs/shapes.svg, the modelling reference

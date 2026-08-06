@@ -30,6 +30,17 @@ from bpy.props import (
 from bpy.types import Object, PropertyGroup, Scene
 
 
+def _preview_toggled(self, context):
+    """Build or drop the painted-massing preview as the checkbox moves.
+
+    Imported here rather than at module scope because ``ops_paint`` imports
+    this module for :func:`settings`; at import time the cycle would not close.
+    """
+    from . import ops_paint
+
+    ops_paint.refresh_preview(context, self)
+
+
 class TWFC_TileSettings(PropertyGroup):
     """Per-object overrides for a user-authored tile."""
 
@@ -285,6 +296,25 @@ class TWFC_Settings(PropertyGroup):
         default=0.45,
         min=0.0,
         max=1.0,
+    )
+    paint_height: IntProperty(
+        name="Height",
+        description=(
+            "Storeys written by Set. Painting overrides the density and height "
+            "settings for the vertices it touches and leaves the rest to them"
+        ),
+        default=3,
+        min=0,
+        soft_max=16,
+    )
+    show_paint_preview: BoolProperty(
+        name="Preview",
+        description=(
+            "Keep a massing preview of the painted vertices in the scene. It "
+            "shows what you have decided, not what the generator will add"
+        ),
+        default=True,
+        update=_preview_toggled,
     )
     attempts: IntProperty(
         name="Attempts",

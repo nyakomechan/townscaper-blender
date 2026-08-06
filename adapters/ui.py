@@ -5,6 +5,7 @@ from __future__ import annotations
 import bpy
 from bpy.types import Panel
 
+from . import occupancy_store
 from .props import settings
 
 CATEGORY = "Townscaper WFC"
@@ -156,6 +157,57 @@ class TWFC_PT_town(_Base, Panel):
         layout.operator("twfc.generate_town", icon="HOME")
 
 
+class TWFC_PT_town_paint(_Base, Panel):
+    bl_idname = "TWFC_PT_town_paint"
+    bl_parent_id = "TWFC_PT_town"
+    bl_label = "Manual Edit"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        # Same gate as the Occupancy box above: the field only means anything
+        # to a tileset built around corner states.
+        return settings(context).tileset_source == "BUILTIN"
+
+    def draw(self, context):
+        cfg = settings(context)
+        layout = self.layout
+        grid = occupancy_store.grid_object(cfg)
+
+        if grid is None:
+            layout.label(text="Generate the grid first", icon="INFO")
+            return
+        if occupancy_store.is_stale(grid, cfg):
+            # Worth saying out loud even with nothing painted: until now there
+            # was no way to tell that the grid on screen predates the settings.
+            layout.label(text="Grid is older than these settings", icon="ERROR")
+
+        layout.prop(cfg, "show_paint_preview")
+
+        if context.mode == "EDIT_MESH" and context.edit_object is grid:
+            layout.prop(cfg, "paint_height")
+            column = layout.column(align=True)
+            row = column.row(align=True)
+            for mode, label in (("SET", "Set"), ("CLEAR", "Empty"), ("AUTO", "Auto")):
+                op = row.operator("twfc.paint_selected", text=label)
+                op.mode = mode
+                op.height = cfg.paint_height
+            row = column.row(align=True)
+            for mode, label in (("ADD", "Raise"), ("SUB", "Lower")):
+                op = row.operator("twfc.paint_selected", text=label)
+                op.mode = mode
+                op.height = cfg.paint_height
+            layout.label(text="Select vertices, then paint them", icon="INFO")
+            return
+
+        painted = occupancy_store.count_painted(occupancy_store.read_heights(grid.data))
+        layout.label(text="%d vertices set by hand" % painted, icon="VERTEXSEL")
+        layout.operator("twfc.edit_grid", icon="EDITMODE_HLT")
+        row = layout.row(align=True)
+        row.operator("twfc.bake_occupancy", icon="FILE_TICK")
+        row.operator("twfc.clear_occupancy", icon="X")
+
+
 class TWFC_PT_output(_Base, Panel):
     bl_idname = "TWFC_PT_output"
     bl_label = "Output"
@@ -181,6 +233,7 @@ CLASSES = (
     TWFC_PT_tileset,
     TWFC_PT_tile_object,
     TWFC_PT_town,
+    TWFC_PT_town_paint,
     TWFC_PT_output,
 )
 

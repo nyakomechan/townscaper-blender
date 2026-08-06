@@ -67,6 +67,8 @@ in the add-on. In rough order of how likely I think they are to bite:
 |---|---|---|
 | `mesh.polygons.foreach_set("loop_total", …)` | `build.py:51` | I believe `loop_total` became read-only somewhere in the 4.x series, derived from the next `loop_start`. If it raises, the fix is either to drop that line or to swap the whole block for `mesh.from_pydata(verts, [], faces)` — slower, but correct and a two-line change. **Check this first: it would break Generate Town completely.** |
 | ~~`mesh.polygons.foreach_set("use_smooth", …)`~~ | `build.py` | **Confirmed and fixed.** It was a silent no-op from 4.1 on, exactly as suspected, and the default was the wrong way round on top of that: 4.1 moved shading into a `sharp_face` attribute, a freshly built mesh has none, and an absent one reads as *smooth* — so every town came out fully smoothed and the checkbox did nothing in either position. `build.set_shading` now calls `Mesh.shade_smooth()` / `Mesh.shade_flat()` on 4.1 and later and falls back to `use_smooth` before that. |
+| ~~`bm.verts.layers.bool`~~ | `ops_paint.py` | **Confirmed and fixed.** The accessor does not exist on 4.2 — `AttributeError: 'BMLayerAccessVert' object has no attribute 'bool'` — though `layers.int` is there on both. The shoreline is now read from the topology instead (a vertex touching an edge with fewer than two faces), which every version can answer and which cannot go stale against the attribute. |
+| `mesh.attributes.new(name, "INT", "POINT")` | `occupancy_store.py` | The painted field's storage. Verified on 4.2 and 4.5, in both object and edit mode. |
 | `evaluated_get` / `to_mesh` / `to_mesh_clear` | `build.py:139` | Only used by tileset scanning. If it misbehaves, tile modifiers are the likely trigger. |
 | `nodes.get("Principled BSDF")` | `build.py:80` | Node lookup by English name. Already guarded with `if principled is not None`, so a localised Blender should degrade to flat `diffuse_color` rather than crash — worth confirming that is what happens. |
 | manifest `tags = ["Add Mesh", "Geometry Nodes"]` | `blender_manifest.toml` | Extension tags come from a fixed vocabulary. A rejected tag fails the install with a validation message. |
@@ -187,6 +189,28 @@ user-authored path, which is newer and less exercised.
 - [ ] Deliberately break a tileset (delete a shape from a corner-state
       collection) and confirm the failure is *reported* with a cell reference
       and a console dump, not a silent hang or a bare exception.
+
+### 3.7 Manual editing
+
+Covered end to end by `twfc_paint.py`, which passes 38 checks on 4.2.12 and
+4.5.4. What is left for a human is the part a script cannot judge:
+
+- [ ] **Edit the Grid**, box-select a handful of vertices, press **Set**. The
+      massing preview should appear in the same click, as the diamond footprint
+      around each vertex rather than a block on each cell.
+- [ ] **Raise** and **Lower** on a selection that mixes painted and Auto
+      vertices. Auto counts as zero, so Raise takes an untouched vertex to one
+      storey — deliberate, but confirm it reads that way in use.
+- [ ] Paint, **Generate Town**, and confirm the town matches the preview's
+      silhouette and the preview gets out of the way.
+- [ ] Undo across a paint, a Bake and a Generate Grid.
+
+The two hazards are both about the field outliving the grid it describes:
+
+- [ ] Paint, change **Rings**, press **Generate Town**. It must stop with the
+      grid-settings error, not build a town with buildings in the wrong places.
+- [ ] Paint, press **Generate Grid** again *without* changing anything. The
+      report should end `, N painted kept`.
 
 ---
 
