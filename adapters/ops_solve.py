@@ -75,8 +75,7 @@ def _prepare(context, cfg):
 
 def _finish(context, cfg, solver, lattice, tileset, materials, stats) -> str:
     arrays = assemble(lattice, tileset, solver.result)
-    datablock = build.build_mesh(cfg.town_name, arrays)
-    build.apply_materials(datablock, arrays, materials)
+    datablock = build.build_mesh(cfg.town_name, arrays, materials)
     obj = build.replace_object(context, cfg.town_name, datablock, cfg.shade_smooth)
     build.select_only(context, obj)
 

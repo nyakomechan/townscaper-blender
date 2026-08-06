@@ -358,6 +358,139 @@ def test_legacy_bl_info_is_present_for_old_blender():
     pytest.fail("bl_info not found")
 
 
+# -- shading, which moved house in 4.1 --------------------------------------
+
+
+class _FakePolygons(list):
+    def __init__(self, count):
+        super().__init__(range(count))
+        self.foreach_set_calls = []
+
+    def foreach_set(self, name, values):
+        self.foreach_set_calls.append((name, list(values)))
+
+
+class _ModernMesh:
+    """4.1 and later: shading is a ``sharp_face`` attribute behind these two."""
+
+    def __init__(self, faces=4):
+        self.polygons = _FakePolygons(faces)
+        self.shaded = []
+        self.updated = 0
+
+    def shade_smooth(self):
+        self.shaded.append("smooth")
+
+    def shade_flat(self):
+        self.shaded.append("flat")
+
+    def update(self):
+        self.updated += 1
+
+
+class _LegacyMesh:
+    """4.0 and earlier, where ``use_smooth`` really is the storage."""
+
+    def __init__(self, faces=4):
+        self.polygons = _FakePolygons(faces)
+        self.updated = 0
+
+    def update(self):
+        self.updated += 1
+
+
+@pytest.fixture
+def builder(addon):
+    return importlib.import_module("%s.adapters.build" % PACKAGE)
+
+
+# -- materials, which must be assigned before validate() --------------------
+
+
+class _FakeMaterialMesh:
+    """Just enough mesh to watch ``apply_materials`` write material indices."""
+
+    def __init__(self, faces):
+        self.polygons = _FakePolygons(faces)
+        self.materials = []
+
+
+class _FakeArrays:
+    def __init__(self, materials):
+        self.materials = list(materials)
+        self.num_faces = len(self.materials)
+
+
+def _assigned(mesh):
+    """The material indices written, as plain ints -- numpy may be in the way."""
+    (name, values), = mesh.polygons.foreach_set_calls
+    assert name == "material_index"
+    return [int(v) for v in values]
+
+
+def test_materials_land_on_the_faces_they_belong_to(builder):
+    mesh = _FakeMaterialMesh(4)
+    builder.apply_materials(mesh, _FakeArrays([0, 3, 1, 2]), ["w", "r", "g", "n"])
+    assert mesh.materials == ["w", "r", "g", "n"]
+    assert _assigned(mesh) == [0, 3, 1, 2]
+
+
+def test_assigning_materials_after_validate_is_refused(builder):
+    """The bug this guard exists for.
+
+    ``validate()`` drops faces from the middle of the array, so afterwards
+    face *i* of the mesh is not face *i* of the arrays -- and ``foreach_set``
+    accepts the over-long sequence without complaint, quietly shifting every
+    material past the first removal onto the wrong face.
+    """
+    mesh = _FakeMaterialMesh(2)  # validate() took one away
+    with pytest.raises(ValueError, match="before validate"):
+        builder.apply_materials(mesh, _FakeArrays([0, 1, 2]), ["w", "r", "g"])
+    assert mesh.polygons.foreach_set_calls == []
+
+
+def test_material_indices_are_clamped_to_the_slots_that_exist(builder):
+    mesh = _FakeMaterialMesh(3)
+    builder.apply_materials(mesh, _FakeArrays([-1, 0, 9]), ["w", "r"])
+    assert _assigned(mesh) == [0, 0, 1]
+
+
+def test_no_materials_leaves_the_mesh_alone(builder):
+    mesh = _FakeMaterialMesh(3)
+    builder.apply_materials(mesh, _FakeArrays([0, 1, 0]), [])
+    assert mesh.materials == []
+    assert mesh.polygons.foreach_set_calls == []
+
+
+@pytest.mark.parametrize("smooth,wanted", [(True, "smooth"), (False, "flat")])
+def test_shading_is_written_out_in_both_positions(builder, smooth, wanted):
+    """Neither position of the checkbox may be left to the default.
+
+    A mesh built from scratch has no ``sharp_face`` attribute, and an absent
+    one reads as *smooth* -- so flat has to be asked for as deliberately as
+    smooth.  Leaving it out shipped fully smoothed towns.
+    """
+    mesh = _ModernMesh()
+    builder.set_shading(mesh, smooth)
+    assert mesh.shaded == [wanted]
+    assert mesh.polygons.foreach_set_calls == [], "use_smooth is a no-op from 4.1 on"
+
+
+@pytest.mark.parametrize("smooth", [True, False])
+def test_shading_falls_back_to_use_smooth_before_4_1(builder, smooth):
+    mesh = _LegacyMesh()
+    builder.set_shading(mesh, smooth)
+    assert mesh.polygons.foreach_set_calls == [("use_smooth", [smooth] * 4)]
+    assert mesh.updated == 1
+
+
+def test_shading_leaves_an_empty_mesh_alone(builder):
+    mesh = _ModernMesh(faces=0)
+    builder.set_shading(mesh, True)
+    assert mesh.shaded == []
+    assert mesh.updated == 0
+
+
 # -- the pipeline, driven by the settings the UI actually declares ----------
 
 
