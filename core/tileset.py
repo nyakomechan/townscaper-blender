@@ -35,13 +35,6 @@ from .sockets import (
 
 ALL_ROTATIONS = (0, 1, 2, 3)
 
-#: Bumped when a file an older version wrote would be *misread* rather than
-#: merely come up short.  Version 2 packs corner-state keys base 4 instead of
-#: base 3, because the model grew a fourth state for the underside of an arch --
-#: so a version 1 file's ``keyN`` tags name entirely different shapes, and
-#: loading one silently would put the wrong geometry everywhere.
-FORMAT_VERSION = 2
-
 
 @dataclass(frozen=True)
 class TileMesh:
@@ -321,7 +314,7 @@ class Tileset:
 
     def to_dict(self) -> dict:
         return {
-            "version": FORMAT_VERSION,
+            "version": 1,
             "ground": format_v(self.ground),
             "sky": format_v(self.sky),
             "rim": format_h(self.rim),
@@ -330,15 +323,6 @@ class Tileset:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Tileset":
-        version = int(data.get("version", 1))
-        if version != FORMAT_VERSION:
-            raise ValueError(
-                "tileset file is format version %d, this add-on reads %d. Its "
-                "corner-state keys are packed to a different base, so its tiles "
-                "would be silently mistaken for other shapes rather than simply "
-                "not recognised. Export it again from the version that wrote it."
-                % (version, FORMAT_VERSION)
-            )
         tiles = [tile_from_dict(entry) for entry in data.get("tiles", [])]
         return cls(
             tiles,

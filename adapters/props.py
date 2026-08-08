@@ -236,10 +236,7 @@ class TWFC_Settings(PropertyGroup):
         description="How many storeys tall the lattice is",
         default=8,
         min=1,
-        # 31 rather than 32 because a hand-painted column is stored as a bitmask
-        # in a signed 32-bit mesh attribute, and -1 has to stay unambiguously
-        # "not painted".  Bit 31 would make a full column read as the sentinel.
-        max=31,
+        max=32,
     )
     level_height: FloatProperty(
         name="Storey Height",
@@ -308,26 +305,6 @@ class TWFC_Settings(PropertyGroup):
         default=0.45,
         min=0.0,
         max=1.0,
-    )
-    paint_mode: EnumProperty(
-        name="Brush",
-        description="What a click in the viewport does",
-        items=[
-            (
-                "BLOCK",
-                "Block",
-                "Build on whichever face of the massing you click, one storey "
-                "at a time, and Ctrl-click to take one away. Clicking a wall "
-                "half way up a column is how a tunnel or an arch gets made",
-            ),
-            (
-                "COLUMN",
-                "Column",
-                "Set the whole column under the cursor to Height, closing any "
-                "holes in it. Quicker for laying out a district",
-            ),
-        ],
-        default="BLOCK",
     )
     paint_height: IntProperty(
         name="Height",

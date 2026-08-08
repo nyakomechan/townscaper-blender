@@ -67,32 +67,20 @@ can cancel with <kbd>Esc</kbd>.
 
 ### Placing buildings by hand
 
-**Paint** starts a brush, in one of two modes.
-
-*Block* is the default and works the way the game does: click a face of the
-massing and a block appears on the near side of it, <kbd>Ctrl</kbd>-click and
-the block behind it goes away. Clicking a wall half way up a column is how a
-tunnel gets made, and clicking the air between two towers is how they get a
-bridge. Clicking bare ground starts a column where there is nothing yet.
-
-*Column* is quicker for laying out a district: drag to set whole columns to
-`Height`, <kbd>Ctrl</kbd>-drag to empty them, <kbd>Shift</kbd>-drag to hand
-them back to the generator, digits or <kbd>+</kbd>/<kbd>−</kbd> or
-<kbd>Ctrl</kbd>-wheel to change the height.
-
-<kbd>Esc</kbd> stops either. Orbit and zoom keep working throughout, and each
-stroke is its own undo step.
+Two ways in, under *Manual Edit*. **Paint** starts a brush: drag over the grid
+to raise columns to `Height`, <kbd>Ctrl</kbd>-drag to empty them,
+<kbd>Shift</kbd>-drag to hand them back to the generator, digits or
+<kbd>+</kbd>/<kbd>−</kbd> or <kbd>Ctrl</kbd>-wheel to change the height, and
+<kbd>Esc</kbd> to stop. Orbit and zoom keep working throughout, and each stroke
+is its own undo step.
 
 For anything laid out rather than drawn, **Edit the Grid** opens the grid in
 edit mode instead: select vertices with box, circle or lasso select and press
 **Set**, **Raise**, **Lower**, **Empty** or **Auto**.
 
-The massing preview updates as you go, and it is not an illustration — it is
-the surface the Block brush clicks on. It shows the quarter-cell footprint each
-painted vertex actually produces, a diamond straddling the vertex, which is not
-the shape a marker on the vertex would suggest. Every face of it separates a
-block that exists from a cell that does not, which is exactly what makes a
-click on it unambiguous.
+Either way a massing preview updates as you go, showing the quarter-cell
+footprint each painted vertex actually produces — a diamond straddling the
+vertex, which is not the shape a marker on the vertex would suggest.
 
 Painting overrides the generator *per vertex* rather than replacing it, so a
 square you clear stays cleared while `Density` still decides everywhere else.
@@ -105,11 +93,10 @@ grey out, and a vertex left on Auto comes out as open ground. It reaches the
 same town as `Density` 0 — the difference is that it says so, and gives you
 your density back when you untick it.
 
-The field is stored on the grid mesh as a `twfc_column` attribute, one bitmask
-per vertex — visible in the Spreadsheet editor, saved in the .blend, and
-carried across a regenerate as long as the grid settings have not moved. If
-they have, the solve stops rather than apply the field to a grid it no longer
-describes.
+The field is stored on the grid mesh as a `twfc_height` attribute — visible in
+the Spreadsheet editor, saved in the .blend, and carried across a regenerate as
+long as the grid settings have not moved. If they have, the solve stops rather
+than apply the field to a grid it no longer describes.
 
 ### Authoring your own tiles
 
@@ -123,23 +110,17 @@ There are two ways to author a set, and they are genuinely different.
 which of the four corners it is built around and it joins the occupancy field:
 click a vertex and your walls close around it, exactly as the built-in ones do.
 State it as four letters in local corner order — `A` empty, `R` solid with roof
-on top, `B` solid and carrying on upward, `U` empty with solid above (the
-underside of an arch) — either in the *Corners* field or just in the object's
-name, so a mesh called `wall_RAAA` needs no settings at all.
+on top, `B` solid and carrying on upward — either in the *Corners* field or just
+in the object's name, so a mesh called `wall_RAAA` needs no settings at all.
 Sockets then come from the states rather than from the geometry, which is what
 lets your tiles and the built-in ones speak the same language.
 
-There are 70 such shapes, two of which draw nothing and are supplied for you,
-so **a complete set is 68 meshes**:
+There are 24 such shapes, two of which draw nothing and are supplied for you,
+so **a complete set is 22 meshes**:
 
-![the 70 shapes](docs/shapes.svg)
+![the 24 shapes](docs/shapes.svg)
 
-The 46 shapes containing a `U` exist only so that columns can have air under
-them. A set that leaves them out is perfectly usable — it simply cannot build
-arches, and **Scan Sockets** reports exactly which shapes are missing rather
-than failing later.
-
-One mesh covers up to four of the 256 orientations, because the scanner hands
+One mesh covers up to four of the 81 orientations, because the scanner hands
 the tile to the tileset's rotation machinery. And by default one mesh serves
 both the ground storey and the ones above — they differ only in what they meet
 below, so unless your tile carries its own foundation there is nothing to model
@@ -321,22 +302,18 @@ leans on both:
   are the same two vertices for both. Consistency is a property of the field,
   not something the solver has to enforce.
 
-A column is a bitmask, one bit per level, so it can have gaps in it — that is
-what an arch, a bridge or a tunnel is. Allowing them costs exactly one corner
-state, and the reason is worth spelling out. The boundary between a cell and the
-one above it carries a surface in two cases rather than one: solid below and air
-above is a **roof**, air below and solid above is a **soffit**. Both are drawn
-by the *lower* of the two cells, so a corner only ever has to know what is here
-and what is above, never what is below. Four states, not eight:
+Columns fill from the ground up — no floating blocks, which is what the game
+does — and that collapses the geometry enormously. The set of solid corners can
+only shrink going up, so a floor is never needed above level 0 and every place
+the set shrinks is exactly a roof. A corner is therefore one of three things:
 
 | corner state | meaning | geometry |
 |---|---|---|
 | air | not inside a building | nothing |
 | roof | solid, air above | pitched roof, ridge on the grid vertex |
 | body | solid, solid above | interior, carries on upward |
-| under | air, solid above | the flat underside of an arch |
 
-Four states on four corners is `4⁴ = 256` structural classes, and every one is
+Three states on four corners is `3⁴ = 81` structural classes, and every one is
 reachable because the four corners are four independent columns. The tileset
 enumerates all of them at both ground and upper level, plus window variants,
 which is 290 modules — small enough that a 6800-cell town solves in about
@@ -366,9 +343,9 @@ the exact set of solid corners rather than a plain solid/empty flag, so a tower
 can only stack where the solid regions actually line up, and running the solver
 with open domains still produces valid buildings — just arbitrary ones.
 
-### 70 shapes, 256 orientations, and a socket that had to learn to turn
+### 24 shapes, 81 orientations, and a socket that had to learn to turn
 
-The 256 classes are 70 shapes under rotation, and a tile is authored as a
+The 81 classes are 24 shapes under rotation, and a tile is authored as a
 rotation class so nobody models the same wall four times. That only works if a
 tile's sockets turn with it, and the vertical one could not.
 
@@ -551,7 +528,7 @@ __init__.py            bl_info + register; the only file that must see bpy
 blender_manifest.toml  Blender 4.2+ extension metadata
 core/                  pure stdlib, no bpy — the whole algorithm, unit tested
   halfedge.py            planar map; rejects inconsistent winding on add_face
-  occupancy.py           the corner-state model: field, sockets, 70 shapes
+  occupancy.py           the corner-state model: field, sockets, 24 shapes
   tripair.py             triangle pairing + ortho subdivision (the default)
   frontgrow.py           ring-formulation advancing front
   relax.py               Tutte + best-fit-square + area force + flip guard
