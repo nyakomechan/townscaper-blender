@@ -674,11 +674,11 @@ def scanner(addon, monkeypatch):
     return scan
 
 
-def test_twenty_two_modelled_shapes_cover_all_eighty_one_orientations(addon, scanner):
+def test_the_modelled_shapes_cover_every_orientation(addon, scanner):
     """The payoff: one mesh per shape, the tileset supplies the rest."""
     builtin = importlib.import_module("%s.core.builtin_tiles" % PACKAGE)
     objects = _hand_modelled_collection(addon)
-    assert len(objects) == 22  # one mesh per shape that has any geometry
+    assert len(objects) == 68  # one mesh per shape that has any geometry
 
     tileset = scanner.scan_collection(
         None, objects, ground=builtin.GROUND, sky=builtin.SKY, rim=builtin.RIM
@@ -805,6 +805,27 @@ def store(addon):
     return importlib.import_module("%s.adapters.occupancy_store" % PACKAGE)
 
 
+class _FakeGridMesh:
+    """Just enough Mesh for the attribute reads: named POINT attributes and a
+    vertex count to size the buffer from."""
+
+    class _Attribute:
+        def __init__(self, values):
+            self.data_type = "INT"
+            self.domain = "POINT"
+            self.data = self
+            self._values = list(values)
+
+        def foreach_get(self, _name, sequence):
+            sequence[:] = self._values
+
+    def __init__(self, count, attributes):
+        self.vertices = [None] * count
+        self.attributes = {
+            name: self._Attribute(values) for name, values in attributes.items()
+        }
+
+
 def _paint_lattice(levels=6):
     from core.halfedge import quad_grid
     from core.lattice import CellLattice
@@ -855,10 +876,10 @@ def test_the_grid_key_ignores_the_other_methods_settings(store, defaults):
         assert store.grid_key(different) != base, mine
 
 
-def test_painting_writes_the_height_it_is_given(store):
-    heights = [store.AUTO] * 4
-    assert store.apply(heights, None, [1, 2], "SET", 5, 8) == 2
-    assert heights == [store.AUTO, 5, 5, store.AUTO]
+def test_painting_fills_from_the_ground_to_the_height_it_is_given(store):
+    columns = [store.AUTO] * 4
+    assert store.apply(columns, None, [1, 2], "SET", 5, 8) == 2
+    assert columns == [store.AUTO, 0b11111, 0b11111, store.AUTO]
 
 
 def test_painting_leaves_the_shoreline_alone(store):
@@ -883,15 +904,15 @@ def test_lowering_stops_at_the_ground_rather_than_at_auto(store):
 
 
 def test_painting_clamps_to_the_storey_ceiling(store):
-    heights = [0]
-    store.apply(heights, None, [0], "SET", 99, 8)
-    assert heights == [8]
+    columns = [0]
+    store.apply(columns, None, [0], "SET", 99, 8)
+    assert columns == [0b11111111]
 
 
 def test_auto_is_the_only_way_back_to_the_generator(store):
     """Empty and Auto have to stay distinct, which is the whole point of the
     sentinel: one says "nothing here", the other says "you decide"."""
-    heights = [4]
+    heights = [0b1111]
     store.apply(heights, None, [0], "CLEAR", 0, 8)
     assert heights == [0]
     assert store.count_painted(heights) == 1
@@ -901,8 +922,67 @@ def test_auto_is_the_only_way_back_to_the_generator(store):
 
 
 def test_apply_counts_only_the_vertices_it_moved(store):
-    heights = [3, 3]
-    assert store.apply(heights, None, [0, 1], "SET", 3, 8) == 0
+    columns = [0b111, 0b111]
+    assert store.apply(columns, None, [0, 1], "SET", 3, 8) == 0
+
+
+def test_raising_and_lowering_leave_a_hole_where_it_is(store):
+    """Whole-column edits work on the top of the stack.  Reaching into the
+    middle is what the Block brush is for, and if Raise closed a tunnel on the
+    way past it would be impossible to make a taller arch."""
+    columns = [0b1101]
+    store.apply(columns, None, [0], "ADD", 0, 8)
+    assert columns == [0b11101]
+    store.apply(columns, None, [0], "SUB", 0, 8)
+    store.apply(columns, None, [0], "SUB", 0, 8)
+    assert columns == [0b0101]
+
+
+def test_a_block_can_be_put_anywhere_up_the_column(store):
+    columns = [store.AUTO]
+    assert store.set_block(columns, None, 0, 3, True, 8)
+    assert columns == [0b1000]  # and the vertex is no longer Auto
+    assert store.set_block(columns, None, 0, 0, True, 8)
+    assert columns == [0b1001]
+
+
+def test_taking_a_block_out_of_the_middle_is_how_a_tunnel_is_made(store):
+    columns = [0b1111]
+    assert store.set_block(columns, None, 0, 0, False, 8)
+    assert columns == [0b1110]
+    assert store.set_block(columns, None, 0, 2, False, 8)
+    assert columns == [0b1010]
+
+
+def test_a_block_that_changes_nothing_reports_nothing(store):
+    columns = [0b101]
+    assert not store.set_block(columns, None, 0, 0, True, 8)
+    assert not store.set_block(columns, None, 0, 1, False, 8)
+
+
+def test_a_block_off_the_lattice_or_on_the_shoreline_is_refused(store):
+    columns = [0, 0]
+    assert not store.set_block(columns, None, 0, 8, True, 8)
+    assert not store.set_block(columns, None, 0, -1, True, 8)
+    assert not store.set_block(columns, [False, True], 0, 0, True, 8)
+    assert columns == [0, 0]
+
+
+def test_a_grid_painted_before_columns_were_masks_is_converted(store):
+    """The shipped format held a storey count.  A height of 3 and a mask of 3
+    are different columns, so the two cannot share an attribute name and the
+    old one has to be read as what it was."""
+    mesh = _FakeGridMesh(4, {store.LEGACY_HEIGHT: [-1, 0, 3, 5]})
+    assert store.read_columns(mesh) == [store.AUTO, 0, 0b111, 0b11111]
+
+
+def test_the_new_attribute_wins_when_both_are_present(store):
+    mesh = _FakeGridMesh(2, {store.COLUMN: [0b101, -1], store.LEGACY_HEIGHT: [9, 9]})
+    assert store.read_columns(mesh) == [0b101, store.AUTO]
+
+
+def test_a_grid_with_no_field_at_all_reads_as_none(store):
+    assert store.read_columns(_FakeGridMesh(3, {})) is None
 
 
 def test_apply_ignores_vertices_that_are_not_on_this_grid(store):
@@ -917,7 +997,7 @@ def test_an_unpainted_grid_generates_exactly_what_it_always_did(pipeline, defaul
     cfg = _settings_from_defaults(defaults)
     plain = pipeline.build_occupancy(lat, cfg)
     auto = pipeline.build_occupancy(lat, cfg, [-1] * lat.mesh.num_vertices)
-    assert auto.height == plain.height
+    assert auto.column == plain.column
 
 
 def test_paint_overrides_only_the_vertices_it_names(pipeline, defaults):
@@ -926,12 +1006,12 @@ def test_paint_overrides_only_the_vertices_it_names(pipeline, defaults):
     plain = pipeline.build_occupancy(lat, cfg)
     target = lat.mesh.interior_vertices()[0]
     painted = [-1] * lat.mesh.num_vertices
-    painted[target] = 5
+    painted[target] = 0b1101  # a column with a hole in it
 
     field = pipeline.build_occupancy(lat, cfg, painted)
-    assert field.height[target] == 5
-    assert [h for v, h in enumerate(field.height) if v != target] == [
-        h for v, h in enumerate(plain.height) if v != target
+    assert field.column[target] == 0b1101
+    assert [c for v, c in enumerate(field.column) if v != target] == [
+        c for v, c in enumerate(plain.column) if v != target
     ]
 
 
@@ -941,7 +1021,7 @@ def test_paint_cannot_fill_the_shoreline(pipeline, defaults):
     painted = [-1] * lat.mesh.num_vertices
     painted[shore] = 4
     field = pipeline.build_occupancy(lat, _settings_from_defaults(defaults), painted)
-    assert field.height[shore] == 0
+    assert field.height(shore) == 0
 
 
 def test_paint_is_clamped_to_the_storey_count(pipeline, defaults):
@@ -950,9 +1030,9 @@ def test_paint_is_clamped_to_the_storey_count(pipeline, defaults):
     lat = _paint_lattice(levels=3)
     target = lat.mesh.interior_vertices()[0]
     painted = [-1] * lat.mesh.num_vertices
-    painted[target] = 9
+    painted[target] = 0b111101  # reaches above a three-storey lattice
     field = pipeline.build_occupancy(lat, _settings_from_defaults(defaults, levels=3), painted)
-    assert field.height[target] == 3
+    assert field.column[target] == 0b101
 
 
 def test_the_overlay_refuses_a_field_of_the_wrong_size(pipeline, defaults):
@@ -966,13 +1046,13 @@ def test_painted_only_leaves_the_generator_out_entirely(pipeline, defaults):
     lat = _paint_lattice()
     target = lat.mesh.interior_vertices()[0]
     painted = [-1] * lat.mesh.num_vertices
-    painted[target] = 4
+    painted[target] = 0b1000  # one block, three storeys up, hanging on nothing
 
     field = pipeline.build_occupancy(
         lat, _settings_from_defaults(defaults, painted_only=True), painted
     )
     assert field.solid_vertices() == [target]
-    assert field.height[target] == 4
+    assert field.column[target] == 0b1000
 
 
 def test_painted_only_with_nothing_painted_gives_a_bare_town(pipeline, defaults):
@@ -991,7 +1071,7 @@ def test_painted_only_ignores_the_settings_it_greys_out(pipeline, defaults):
             _settings_from_defaults(
                 defaults, painted_only=True, build_density=density, mean_height=height
             ),
-        ).height
+        ).column
         for density, height in ((0.9, 8.0), (0.1, 1.0))
     ]
     assert fields[0] == fields[1]

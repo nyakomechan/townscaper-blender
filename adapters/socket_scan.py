@@ -181,7 +181,7 @@ def scan_collection(
         #
         # The tile is kept exactly as modelled, states and mesh together, and
         # the tileset expands it over its rotations -- so one mesh covers up to
-        # four of the 81 orientations.  The tag records the states as modelled,
+        # four of the 256 orientations.  The tag records the states as modelled,
         # which is what lets a module's own states be read back as "the tag,
         # turned by the module's rotation".
         levels = LEVEL_SETS.get(getattr(settings, "level", "BOTH") if settings else "BOTH")
@@ -222,7 +222,7 @@ EMPTY_CLASSES = ((CORNER_AIR,) * 4, (CORNER_BODY,) * 4)
 def _complete_empty_classes(tiles: List[Tile]) -> List[Tile]:
     """Supply the corner-state classes that cannot be modelled.
 
-    Two of the 24 shapes draw nothing -- open air, and a cell deep inside a
+    Two of the 70 shapes draw nothing -- open air, and a cell deep inside a
     building -- so there is no object anyone could put in the collection to
     stand for them.  The solver still needs them: without the empty one a
     column can never stop, and without the solid one a wide building has a hole
@@ -295,5 +295,5 @@ def describe(tileset: Tileset) -> str:
                 ", ..." if len(gaps) > 4 else "",
             )
         else:
-            text += ", all 24 shapes covered"
+            text += ", all 70 shapes covered"
     return text

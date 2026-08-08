@@ -29,6 +29,7 @@ MATERIAL_COLORS = (
     ("TWFC Roof", (0.55, 0.24, 0.20, 1.0)),
     ("TWFC Ground", (0.62, 0.66, 0.52, 1.0)),
     ("TWFC Window", (0.18, 0.28, 0.36, 1.0)),
+    ("TWFC Soffit", (0.68, 0.64, 0.57, 1.0)),
 )
 
 
@@ -120,8 +121,8 @@ def build_occupancy(
 ) -> Occupancy:
     """Which vertex columns are inside a building -- the town's actual design.
 
-    ``painted`` is the hand-edited field: an explicit height per vertex, or -1
-    to leave that vertex to the generator.  It is laid *over* the procedural
+    ``painted`` is the hand-edited field: an explicit column mask per vertex,
+    or -1 to leave that vertex to the generator.  It is laid *over* the procedural
     field rather than replacing it, which is what makes the two coexist -- a
     square somebody cleared stays cleared while Density still decides the rest
     of the town.  Nothing here has to check the result, because every write
@@ -152,9 +153,9 @@ def build_occupancy(
             "the painted field has %d entries, this grid has %d vertices"
             % (len(painted), field.num_vertices)
         )
-    for vertex, height in enumerate(painted):
-        if height >= 0:
-            field.set_height(vertex, height)
+    for vertex, mask in enumerate(painted):
+        if mask >= 0:
+            field.set_column(vertex, mask)
     return field
 
 

@@ -58,12 +58,12 @@ def _prepare(context, cfg):
     #
     # The grid is regrown from the settings on every solve, so a field somebody
     # painted onto the grid object is only meaningful while those settings are
-    # unchanged.  ``painted_heights`` raises rather than guess when they are
+    # unchanged.  ``painted_columns`` raises rather than guess when they are
     # not, and the callers below turn that into an operator error.
     field = None
     painted = None
     if builtin_tiles.is_occupancy_keyed(tileset):
-        painted = occupancy_store.painted_heights(cfg)
+        painted = occupancy_store.painted_columns(cfg)
         field = pipeline.build_occupancy(lattice, cfg, painted)
     domains = pipeline.initial_domains(lattice, tileset, cfg, field)
     if field is not None:

@@ -129,9 +129,9 @@ def test_the_tileset_is_coherent(share):
 
 
 def test_tiles_are_authored_as_rotation_classes():
-    """24 shapes, expanded by the tileset into the 81 orientations."""
+    """70 shapes, expanded by the tileset into the 256 orientations."""
     tileset = build_tileset()
-    assert len(rotation_classes()) == 24
+    assert len(rotation_classes()) == 70
     assert len(tileset.tiles) < tileset.num_modules
     assert {m.rotation for m in tileset.modules} == {0, 1, 2, 3}
 
@@ -142,7 +142,15 @@ def test_every_key_and_level_is_covered():
 
 
 def test_the_tileset_stays_small_enough_to_solve_fast():
-    assert build_tileset().num_modules < 400
+    """Adding the soffit state took this from 290 to 960, and it did not matter.
+
+    The field pins nearly every cell before the solver starts, so the domains
+    it actually searches are tiny whatever the module count is -- the measured
+    solve is well under a tenth of a second either side of the change, against
+    a fifth of a second to grow the grid.  The bound is here to catch an
+    accidental multiplication of variants, not to defend the solver.
+    """
+    assert build_tileset().num_modules < 1200
 
 
 def test_window_share_controls_how_many_variants_exist():
