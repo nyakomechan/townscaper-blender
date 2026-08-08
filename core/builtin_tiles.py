@@ -2,9 +2,8 @@
 
 A cell's structure is decided entirely by the states of its four corners, which
 :mod:`core.occupancy` derives from the vertex columns.  Each corner is one of
-four things -- empty, solid with air above (so it carries roof), solid with
-solid above (so the building continues), or empty with solid above (so it
-carries the soffit under an arch) -- which makes ``4^4 = 256`` structural
+three things -- empty, solid with air above (so it carries roof), or solid with
+solid above (so the building continues) -- which makes ``3^4 = 81`` structural
 classes, all of them reachable because the four corners are four independent
 columns.
 
@@ -22,11 +21,6 @@ its corner is.  Then:
   surface is continuous across the whole town by construction.
 * **A step** stands where a roofed quarter meets one that continues upward,
   between eave height and the top of the level.
-* **Soffit** closes a quarter whose corner is empty here but solid above -- the
-  underside of an arch or a tunnel.  It is the same quarter, flat, at the top of
-  the cell, facing down.  Roof and soffit are the only two horizontal surfaces
-  a cell boundary can need, and both belong to the cell *below* it, which is why
-  a tile never has to look downward at all.
 
 The consequence the whole design is for: one solid vertex with empty neighbours
 gets exactly one solid quarter in each cell around it, and those quarters' walls
@@ -51,11 +45,9 @@ from .occupancy import (
     CORNER_AIR,
     CORNER_BODY,
     CORNER_ROOF,
-    CORNER_UNDER,
     GROUND_SOCKET,
     RIM_SOCKET,
     SKY_SOCKET,
-    SOLID_STATES,
     Occupancy,
     all_keys,
     canonical_states,
@@ -64,6 +56,7 @@ from .occupancy import (
     rotate_states,
     rotation_classes,
     sockets_for_states,
+    solid_mask,
     unpack_key,
 )
 from .tileset import Tile, TileMesh, Tileset
@@ -82,18 +75,7 @@ MAT_WALL = 0
 MAT_ROOF = 1
 MAT_GROUND = 2
 MAT_WINDOW = 3
-#: The underside of an arch.  Its own slot rather than wall, because it is the
-#: one surface of a building nobody sees from outside and everybody sees from
-#: under, and because keeping it distinct is what lets "wall" go on meaning
-#: exactly the upright panels that run from an edge midpoint to the centre.
-MAT_SOFFIT = 4
-MATERIAL_NAMES = (
-    "TWFC Wall",
-    "TWFC Roof",
-    "TWFC Ground",
-    "TWFC Window",
-    "TWFC Soffit",
-)
+MATERIAL_NAMES = ("TWFC Wall", "TWFC Roof", "TWFC Ground", "TWFC Window")
 
 # -- proportions --------------------------------------------------------------
 
@@ -299,10 +281,8 @@ def cell_mesh(states: Sequence[int], ground: bool = False, window: bool = False)
         nxt = states[(d + 1) % 4]
         mid = MIDPOINTS[d]
 
-        # A corner that only carries soffit counts as empty for walls: the
-        # building it belongs to is in the cell above, not this one.
-        solid_here = here in SOLID_STATES
-        solid_next = nxt in SOLID_STATES
+        solid_here = here != CORNER_AIR
+        solid_next = nxt != CORNER_AIR
 
         if solid_here != solid_next:
             # Wall: outward points away from whichever side is solid.
@@ -328,35 +308,13 @@ def cell_mesh(states: Sequence[int], ground: bool = False, window: bool = False)
         mb.face((apex, (mx, my, EAVE), (CENTRE[0], CENTRE[1], EAVE)), MAT_ROOF)
         mb.face((apex, (CENTRE[0], CENTRE[1], EAVE), (px, py, EAVE)), MAT_ROOF)
 
-    for d in range(4):
-        if states[d] != CORNER_UNDER:
-            continue
-        # The quarter again, flat at the top of the cell and wound the other way
-        # so it faces down.  Its whole boundary is met: the two inner edges by
-        # the wall that separates this corner from a solid neighbour, in this
-        # cell or the one above, and the two outer ones by the same soffit in
-        # the cell across the grid edge -- which is the same vertex column, so
-        # it is always in the same state.
-        cx, cy = CORNERS[d]
-        mx, my = MIDPOINTS[d]
-        px, py = MIDPOINTS[(d - 1) % 4]
-        mb.face(
-            (
-                (cx, cy, RIDGE),
-                (px, py, RIDGE),
-                (CENTRE[0], CENTRE[1], RIDGE),
-                (mx, my, RIDGE),
-            ),
-            MAT_SOFFIT,
-        )
-
     return mb.build()
 
 
 def has_wall(states: Sequence[int]) -> bool:
     """Does solid meet empty anywhere inside this cell?  Windows go on these."""
     return any(
-        (states[d] in SOLID_STATES) != (states[(d + 1) % 4] in SOLID_STATES)
+        (states[d] != CORNER_AIR) != (states[(d + 1) % 4] != CORNER_AIR)
         for d in range(4)
     )
 
@@ -368,8 +326,8 @@ def has_step(states: Sequence[int]) -> bool:
     storey, so they never take a window.
     """
     return any(
-        states[d] in SOLID_STATES
-        and states[(d + 1) % 4] in SOLID_STATES
+        states[d] != CORNER_AIR
+        and states[(d + 1) % 4] != CORNER_AIR
         and states[d] != states[(d + 1) % 4]
         for d in range(4)
     )
@@ -391,19 +349,16 @@ def state_tile(
 
     Authored as a *rotation class*, not a concrete orientation: the sockets and
     the mesh are those of the canonical form, and the tileset's own rotation
-    machinery covers the other three.  That is the difference between 70 meshes
-    and 256 -- and it only works because :func:`~core.occupancy.mask_socket`
+    machinery covers the other three.  That is the difference between 24 meshes
+    and 81 -- and it only works because :func:`~core.occupancy.mask_socket`
     survives rotation, including for the corner sets that are unchanged by a
     half turn.
     """
     sides, up, down = sockets_for_states(states, ground=ground)
     tags = {key_tag(pack_key(states)), "ground" if ground else "body"}
-    if all(state == CORNER_AIR for state in states):
+    if solid_mask(states) == 0:
         # An empty cell is what lets a column stop, and the solver needs it
-        # tagged so inactive faces can be forced to it.  Emptiness has to be
-        # tested state by state rather than through solid_mask: a cell of four
-        # soffit corners has no solid mask either, but it is the ceiling of a
-        # tunnel and is very much not nothing.
+        # tagged so inactive faces can be forced to it.
         tags.add("air")
     return Tile(
         name=name
@@ -420,8 +375,8 @@ def state_tile(
 def build_tileset(window_share: float = 0.45) -> Tileset:
     """Every structural class, at ground level and above, with window variants.
 
-    Only the 70 rotation classes are authored; the tileset expands each over
-    the orientations it actually has, which comes to the same 256 modules a
+    Only the 24 rotation classes are authored; the tileset expands each over
+    the orientations it actually has, which comes to the same 81 modules a
     concrete enumeration would give.
     """
     share = min(1.0, max(0.0, window_share))

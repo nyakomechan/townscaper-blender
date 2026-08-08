@@ -9,24 +9,13 @@ than a side table keyed by position.
 
 Two attributes, both on the POINT domain of the grid mesh:
 
-``twfc_column``
-    :data:`AUTO` (-1) means *leave this vertex to the generator*; ``>= 0`` is a
-    bitmask, bit *L* set when level *L* is inside a building.  The sentinel is
-    what makes "not painted" distinguishable from "painted empty", and that one
-    distinction is what lets a hand-placed square survive somebody dragging
-    Density afterwards.  It is also why there is no separate paint/procedural
-    mode to switch between: an unpainted grid behaves exactly as it did before
-    this module existed.
-
-    A mask rather than a height because a column may have holes in it -- that
-    is what an arch is.  Blender stores an INT attribute as a signed 32-bit
-    value, so the mask has to stay non-negative for -1 to remain unambiguous,
-    which is why ``levels`` tops out at 31 rather than 32.
-
-    It supersedes ``twfc_height``, which held a plain storey count.  A grid
-    carrying the old attribute is converted on read: the two cannot share a
-    name, because a height of 3 and a mask of 3 are different columns and
-    nothing about the number says which was meant.
+``twfc_height``
+    :data:`AUTO` (-1) means *leave this vertex to the generator*; ``>= 0`` is an
+    explicit height in storeys.  The sentinel is what makes "not painted"
+    distinguishable from "painted empty", and that one distinction is what lets
+    a hand-placed square survive somebody dragging Density afterwards.  It is
+    also why there is no separate paint/procedural mode to switch between: an
+    unpainted grid behaves exactly as it did before this module existed.
 
 ``twfc_buildable``
     False on the shoreline, which never fills -- an invariant of
@@ -51,17 +40,15 @@ import bpy
 
 from ..core.halfedge import HalfEdgeMesh
 
-#: Per-vertex column mask attribute.
-COLUMN = "twfc_column"
-#: What :data:`COLUMN` replaced: a plain storey count, filled from the ground.
-LEGACY_HEIGHT = "twfc_height"
+#: Per-vertex height attribute, in storeys.
+HEIGHT = "twfc_height"
 #: Per-vertex "this vertex may be filled" attribute.
 BUILDABLE = "twfc_buildable"
 #: Grid fingerprint, stored on the *object* rather than the mesh so that
 #: swapping the mesh datablock cannot leave a stale key attached to it.
 GRID_KEY = "twfc_grid_key"
 
-#: Column meaning "no opinion -- let the generator decide".
+#: Height meaning "no opinion -- let the generator decide".
 AUTO = -1
 
 #: Settings every grid method reads.  Kept in sync with
@@ -146,8 +133,9 @@ def _ensure(mesh, name: str, data_type: str):
     return mesh.attributes.new(name, data_type, "POINT")
 
 
-def _read_int(mesh, name: str) -> Optional[List[int]]:
-    attr = _attribute(mesh, name, "INT")
+def read_heights(mesh) -> Optional[List[int]]:
+    """Explicit heights per vertex, or ``None`` if this grid has no field."""
+    attr = _attribute(mesh, HEIGHT, "INT")
     if attr is None:
         return None
     values = [0] * len(mesh.vertices)
@@ -155,32 +143,9 @@ def _read_int(mesh, name: str) -> Optional[List[int]]:
     return values
 
 
-def read_columns(mesh) -> Optional[List[int]]:
-    """Explicit column masks per vertex, or ``None`` if this grid has no field.
-
-    A grid painted before columns were masks carries ``twfc_height`` instead,
-    and is converted here rather than at load time: nothing else in the add-on
-    has to know the old format existed, and a grid nobody opens is never
-    touched.  The conversion is exact -- a height of *n* is a column solid from
-    the ground to *n*.
-    """
-    columns = _read_int(mesh, COLUMN)
-    if columns is not None:
-        return columns
-    heights = _read_int(mesh, LEGACY_HEIGHT)
-    if heights is None:
-        return None
-    return [AUTO if h < 0 else (1 << h) - 1 for h in heights]
-
-
-def write_columns(mesh, columns: Sequence[int]) -> None:
-    attr = _ensure(mesh, COLUMN, "INT")
-    attr.data.foreach_set("value", list(columns))
-    # The old attribute would otherwise sit there being read by nothing and
-    # believed by anyone opening the spreadsheet.
-    stale = mesh.attributes.get(LEGACY_HEIGHT)
-    if stale is not None:
-        mesh.attributes.remove(stale)
+def write_heights(mesh, heights: Sequence[int]) -> None:
+    attr = _ensure(mesh, HEIGHT, "INT")
+    attr.data.foreach_set("value", list(heights))
     mesh.update()
 
 
@@ -206,16 +171,16 @@ def init_grid(mesh, source: HalfEdgeMesh, carry: Optional[Sequence[int]] = None)
     buildable = _ensure(mesh, BUILDABLE, "BOOLEAN")
     buildable.data.foreach_set("value", [v not in shore for v in range(count)])
 
-    columns = [AUTO] * count
+    heights = [AUTO] * count
     if carry is not None and len(carry) == count:
-        columns = [AUTO if v in shore else int(m) for v, m in enumerate(carry)]
-    write_columns(mesh, columns)
+        heights = [AUTO if v in shore else int(h) for v, h in enumerate(carry)]
+    write_heights(mesh, heights)
 
 
 # -- what the solver asks for ------------------------------------------------
 
 
-def painted_columns(settings) -> Optional[List[int]]:
+def painted_heights(settings) -> Optional[List[int]]:
     """The hand-edited field for the grid these settings describe.
 
     ``None`` when there is nothing to apply, which covers every case that
@@ -230,113 +195,80 @@ def painted_columns(settings) -> Optional[List[int]]:
     obj = grid_object(settings)
     if obj is None:
         return None
-    columns = read_columns(obj.data)
-    if columns is None or not any(m >= 0 for m in columns):
+    heights = read_heights(obj.data)
+    if heights is None or not any(h >= 0 for h in heights):
         return None
     if is_stale(obj, settings):
         raise StaleGrid(
             "%s was built from different grid settings, and %d of its vertices "
             "are painted. Regenerate the grid, or undo the setting you changed"
-            % (obj.name, count_painted(columns))
+            % (obj.name, sum(1 for h in heights if h >= 0))
         )
-    return columns
+    return heights
 
 
-def count_painted(columns: Optional[Sequence[int]]) -> int:
-    return sum(1 for m in columns if m >= 0) if columns else 0
+def count_painted(heights: Optional[Sequence[int]]) -> int:
+    return sum(1 for h in heights if h >= 0) if heights else 0
 
 
 # -- editing -----------------------------------------------------------------
 
-#: What a paint stroke or a selection does to the whole columns it covers.
+#: What a paint stroke or a selection does to the vertices it covers.
 MODE_ITEMS = [
-    ("SET", "Set", "Fill from the ground to the height below, closing any holes"),
+    ("SET", "Set", "Set the columns to the height below"),
     ("ADD", "Raise", "One storey taller, taking the vertex out of Auto"),
-    ("SUB", "Lower", "Take the topmost storey off"),
+    ("SUB", "Lower", "One storey shorter"),
     ("CLEAR", "Empty", "Explicitly nothing here, whatever the density says"),
     ("AUTO", "Auto", "Hand the vertices back to the generator"),
 ]
 
 
-def _editable(columns, buildable, vertex: int) -> bool:
-    if vertex < 0 or vertex >= len(columns):
-        return False
-    # The shoreline, which Occupancy would clamp to 0 anyway.  Skipping it here
-    # rather than writing a value that later evaporates keeps the attribute and
-    # the solve agreeing about what is painted.
-    return buildable is None or bool(buildable[vertex])
-
-
 def apply(
-    columns: List[int],
+    heights: List[int],
     buildable: Optional[Sequence[bool]],
     vertices: Sequence[int],
     mode: str,
     height: int,
     levels: int,
 ) -> int:
-    """Edit whole columns in place; return how many actually changed.
+    """Edit ``heights`` in place; return how many entries actually changed.
 
     Deliberately a plain list operation with no ``bpy`` in sight, so both input
     paths -- an edit-mode selection and a modal brush stroke -- go through one
     tested implementation and cannot drift apart.
 
-    ``ADD`` and ``SUB`` work on the top of the column and read :data:`AUTO` as
-    empty.  There is no better answer available: what the generator would have
-    put at an Auto vertex depends on settings this call does not have, and
-    asking for it would mean regenerating the whole field on every click.
-    Neither disturbs a hole further down -- that is :func:`set_block`'s job.
+    ``ADD`` and ``SUB`` step by one storey and read :data:`AUTO` as zero.  There
+    is no better answer available: what the generator would have put at an Auto
+    vertex depends on settings this call does not have, and asking for it would
+    mean regenerating the whole field on every click.  Raising an untouched
+    vertex therefore takes it out of Auto at one storey, which is also what
+    clicking bare ground in Townscaper does.
     """
-    ceiling = (1 << levels) - 1
     changed = 0
     for vertex in vertices:
-        if not _editable(columns, buildable, vertex):
+        if vertex < 0 or vertex >= len(heights):
             continue
-        old = columns[vertex]
+        if buildable is not None and not buildable[vertex]:
+            # The shoreline, which Occupancy would clamp to 0 anyway.  Skipping
+            # it here rather than writing a value that later evaporates keeps
+            # the attribute and the solve agreeing about what is painted.
+            continue
+        old = heights[vertex]
         if mode == "AUTO":
             new = AUTO
         else:
-            mask = max(0, old)
             if mode == "SET":
-                new = (1 << max(0, min(levels, height))) - 1
+                new = height
             elif mode == "ADD":
-                top = mask.bit_length()
-                new = mask | (1 << top) if top < levels else mask
+                new = max(0, old) + 1
             elif mode == "SUB":
-                new = mask & ~(1 << (mask.bit_length() - 1)) if mask else 0
+                new = max(0, old) - 1
             elif mode == "CLEAR":
                 new = 0
             else:
                 raise ValueError("unknown paint mode %r" % mode)
-            new &= ceiling
+            new = max(0, min(levels, new))
         if new != old:
-            columns[vertex] = new
+            heights[vertex] = new
             changed += 1
     return changed
-
-
-def set_block(
-    columns: List[int],
-    buildable: Optional[Sequence[bool]],
-    vertex: int,
-    level: int,
-    solid: bool,
-    levels: int,
-) -> bool:
-    """Fill or empty one block.  What a click on the massing does.
-
-    An Auto vertex becomes explicit the moment a block is put on it, which is
-    the only sensible reading: the click is a decision about that column, and
-    leaving it half in the generator's hands would mean the block might vanish
-    the next time Density moved.
-    """
-    if not _editable(columns, buildable, vertex) or not 0 <= level < levels:
-        return False
-    old = columns[vertex]
-    bit = 1 << level
-    mask = max(0, old)
-    new = mask | bit if solid else mask & ~bit
-    if new == old:
-        return False
-    columns[vertex] = new
-    return True

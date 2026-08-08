@@ -35,13 +35,12 @@ def build_mesh(
     name: str,
     arrays: MeshArrays,
     materials: Sequence[bpy.types.Material] = (),
-    face_ints: Optional[dict] = None,
 ) -> bpy.types.Mesh:
     """Create a mesh datablock from flat arrays.
 
-    Materials and any per-face attributes are assigned here rather than by the
-    caller afterwards, because ``validate()`` may drop faces and there is no way
-    to recover which ones once it has -- see :func:`apply_materials`.
+    Materials are assigned here rather than by the caller afterwards, because
+    ``validate()`` may drop faces and there is no way to recover which ones
+    once it has -- see :func:`apply_materials`.
     """
     problems = arrays.check()
     if problems:
@@ -61,42 +60,10 @@ def build_mesh(
     mesh.polygons.foreach_set("loop_total", _buffer(arrays.loop_totals, "i4"))
 
     apply_materials(mesh, arrays, materials)
-    apply_face_ints(mesh, arrays, face_ints)
 
     mesh.update(calc_edges=True)
     mesh.validate(verbose=False)
     return mesh
-
-
-def apply_face_ints(
-    mesh: bpy.types.Mesh,
-    arrays: MeshArrays,
-    face_ints: Optional[dict],
-) -> None:
-    """Attach per-face integer attributes, before ``validate()``.
-
-    Exactly the same rule as :func:`apply_materials`, and for exactly the same
-    reason: ``validate()`` removes faces from the middle of the array and
-    ``foreach_set`` silently keeps the front of an over-long sequence, so an
-    attribute written afterwards would be quietly off by however many faces it
-    dropped.  These attributes are how a click on the massing finds the block
-    it hit, so being off by a few would be worse than not having them.
-    """
-    if not face_ints or not arrays.num_faces:
-        return
-    if len(mesh.polygons) != arrays.num_faces:
-        raise ValueError(
-            "face attributes must be assigned before validate(): mesh has %d "
-            "faces, arrays have %d" % (len(mesh.polygons), arrays.num_faces)
-        )
-    for name, values in face_ints.items():
-        if len(values) != arrays.num_faces:
-            raise ValueError(
-                "face attribute %r has %d values for %d faces"
-                % (name, len(values), arrays.num_faces)
-            )
-        attribute = mesh.attributes.new(name, "INT", "FACE")
-        attribute.data.foreach_set("value", list(values))
 
 
 def apply_materials(

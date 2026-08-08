@@ -49,7 +49,7 @@ class TWFC_OT_generate_grid(Operator):
         # settings and it is meaningless and goes.
         previous = occupancy_store.grid_object(cfg)
         carry = (
-            occupancy_store.read_columns(previous.data)
+            occupancy_store.read_heights(previous.data)
             if previous is not None and not occupancy_store.is_stale(previous, cfg)
             else None
         )
